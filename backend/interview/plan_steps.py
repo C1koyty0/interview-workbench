@@ -1,0 +1,121 @@
+"""Small model contracts and code-owned references for staged interview plans."""
+
+import json
+import re
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class StepModel(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+
+
+class QuestionDimension(StepModel):
+    dimension: Name
+
+
+class DesignedQuestion(StepModel):
+    content: Text
+    dimension: Name
+    # Foundations can be planned independently of resume project deep-dive points.
+    source_titles: list[Title] = Field(max_length=15)
+
+
+class QuestionDesign(StepModel):
+    dimensions: list[QuestionDimension] = Field(min_length=1, max_length=8)
+    questions: list[DesignedQuestion] = Field(min_length=4, max_length=8)
+
+
+class DimensionCriteria(StepModel):
+    dimension: Name
+    scoring_criteria: Text
+
+
+class CriteriaDesign(StepModel):
+    dimensions: list[DimensionCriteria] = Field(min_length=1, max_length=8)
+
+
+STEP_MODELS = {'questions': QuestionDesign, 'criteria': CriteriaDesign}
+STEP_PROMPTS = {'questions': 'resume-agent-questions', 'criteria': 'resume-agent-criteria'}
+
+
+def validate_questions(value: dict, source: dict) -> dict:
+    design = QuestionDesign.model_validate(value).model_dump()
+    names = [row['dimension'] for row in design['dimensions']]
+    if len(set(names)) != len(names):
+        raise ValueError('duplicate_dimensions')
+    if {row['dimension'] for row in design['questions']} != set(names):
+        raise ValueError('dimension_coverage')
+    points_by_title: dict[str, list[str]] = {}
+    for point in source['points']:
+        points_by_title.setdefault(point['title'], []).append(point['id'])
+    seen = set()
+    for row in design['questions']:
+        titles = row['source_titles']
+        if len(titles) != len(set(titles)) or not set(titles) <= set(points_by_title):
+            raise ValueError('source_references')
+        normalized = re.sub(r'\W+', '', row['content']).casefold()
+        if normalized in seen:
+            raise ValueError('duplicate_questions')
+        seen.add(normalized)
+    dimensions = [{**row, 'dimension_id': f'dimension_{index + 1}'}
+                  for index, row in enumerate(design['dimensions'])]
+    ids = {row['dimension']: row['dimension_id'] for row in dimensions}
+    questions = [{**row, 'question_id': f'question_{index + 1}', 'dimension_id': ids[row['dimension']]}
+                 for index, row in enumerate(design['questions'])]
+    for row in questions:
+        row['source_point_refs'] = list(dict.fromkeys(
+            ref for title in row.pop('source_titles') for ref in points_by_title[title]))
+    return {'dimensions': dimensions, 'questions': questions}
+
+
+def questions_input(source: dict) -> dict:
+    return {'content': source['content'], 'summary': source['summary'],
+            'points': [{key: point[key] for key in ('title', 'evidence', 'reason', 'priority', 'directions')}
+                       for point in source['points']]}
+
+
+def criteria_input(source: dict, questions: dict) -> dict:
+    refs = {ref for question in questions['questions'] for ref in question['source_point_refs']}
+    return {
+        'dimensions': [{'dimension': row['dimension']} for row in questions['dimensions']],
+        'questions': [{key: row[key] for key in ('content', 'dimension')} for row in questions['questions']],
+        'evidence': list(dict.fromkeys(point['evidence'] for point in source['points'] if point['id'] in refs)),
+    }
+
+
+def validate_criteria(value: dict, questions: dict) -> dict:
+    result = CriteriaDesign.model_validate(value).model_dump()
+    names = [row['dimension'] for row in result['dimensions']]
+    if len(names) != len(set(names)) or set(names) != {row['dimension'] for row in questions['dimensions']}:
+        raise ValueError('criteria_coverage')
+    ids = {row['dimension']: row['dimension_id'] for row in questions['dimensions']}
+    return {'dimensions': [{**row, 'dimension_id': ids[row['dimension']]} for row in result['dimensions']]}
+
+
+def assemble_plan(questions: dict, criteria: dict) -> dict:
+    standards = {row['dimension_id']: row['scoring_criteria'] for row in criteria['dimensions']}
+    return {
+        'dimensions': [{'dimension': row['dimension'], 'scoring_criteria': standards[row['dimension_id']]}
+                       for row in questions['dimensions']],
+        'questions': [{key: row[key] for key in ('content', 'dimension', 'source_point_refs')}
+                      for row in questions['questions']],
+    }
+
+
+def response_format(name: str, mode: str) -> dict:
+    if mode == 'json_schema':
+        return {'type': 'json_schema', 'json_schema': {
+            'name': 'interview_plan_' + name, 'strict': True, 'schema': STEP_MODELS[name].model_json_schema()}}
+    return {'type': 'json_object'}
+
+
+def schema_instruction(name: str) -> str:
+    return '\n输出必须满足以下 JSON Schema，不要添加字段：\n' + json.dumps(
+        STEP_MODELS[name].model_json_schema(), ensure_ascii=False)

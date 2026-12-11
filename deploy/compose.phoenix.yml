@@ -1,0 +1,37 @@
+name: interview-workbench-observability
+services:
+  phoenix:
+    image: arizephoenix/phoenix:21.0.0
+    ports:
+      - "127.0.0.1:6006:6006"
+    environment:
+      PHOENIX_HOST: "0.0.0.0"
+      PHOENIX_PORT: "6006"
+      PHOENIX_WORKING_DIR: /data
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_TELEMETRY_ENABLED: "false"
+    volumes:
+      - phoenix_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:6006/healthz', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+  prompt-init:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.prompt-init
+    depends_on:
+      phoenix:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      INTERVIEW_WORKBENCH_PROMPT_MODEL_PROVIDER: ${INTERVIEW_WORKBENCH_PROMPT_MODEL_PROVIDER:-}
+      INTERVIEW_WORKBENCH_DATA_DIR: /tmp/interview-workbench
+      INTERVIEW_WORKBENCH_PHOENIX_REGISTRY_URL: http://phoenix:6006
+      INTERVIEW_WORKBENCH_OPENAI_BASE_URL: ${INTERVIEW_WORKBENCH_OPENAI_BASE_URL:-https://api.deepseek.com}
+      INTERVIEW_WORKBENCH_OPENAI_MODEL: ${INTERVIEW_WORKBENCH_OPENAI_MODEL:-deepseek-flash}
+    command: ["bootstrap"]
+volumes:
+  phoenix_data:

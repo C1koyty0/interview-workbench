@@ -1,0 +1,9 @@
+# Only application source and released templates enter the bootstrap image.
+**
+!backend/
+!backend/**/
+!backend/*.py
+!backend/**/*.py
+!backend/prompts/templates/published.json
+!deploy/
+!deploy/Dockerfile.prompt-init
