@@ -50,3 +50,9 @@ Interview Workbench 围绕简历准备、文字面试和面试复盘组织功能
 | 持久化与接口 | [存储与 API](ai-interview/persistence-and-api.md) |
 | 追踪与诊断 | [可观测性](ai-interview/observability.md) |
 | 安装、配置与运行命令 | [README](../README.md) |
+
+## 语音接口与 AI 面试官方向
+
+语音能力先定义 ASR、TTS 两个接口入口：`/api/speech/asr`、`/api/speech/tts`。每类能力分别拆分 HTTP 与 WebSocket 传输实现；HTTP 支持完整输入，TTS 通过 delivery 选择完整或流式输出，WebSocket 支持增量输入与输出；TTS 分为 stream（WebSocket 增量文本输入/音频输出）和 segmented（HTTP 一段文本直接合成）；切句是独立上游组件，TTS 不接收切句策略。ASR 约 600ms 时延可接受，需与分块长度和整轮结束等待分别测量。请求和事件契约、结束与取消语义、供应商协议以及后续验收边界见 [语音接口契约](speech-api.md)。当前只有接口占位和明确的未实现错误，不接供应商、不生成模拟音频或文字。
+
+后续由独立面试会话层编排简历/题库、语音提问、作答识别、追问与评分，语音层不承担面试策略。供应商待确定，优先价格与实际时延，ASR 保留在线增量识别要求，本地 TTS 可由独立切句组件输出文本段，再逐段调用 segmented 合成。

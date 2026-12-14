@@ -22,6 +22,7 @@ from backend.models import AppSetting, ResumeVersion
 from backend.tracing import setup_tracing, shutdown_tracing
 from backend.model_config import load_credential, save_credential
 from backend.resumes import router as resumes_router
+from backend.speech import router as speech_router
 from backend.interview.plans import interrupt_plans, router as interview_plans_router
 from backend.interview.sessions import (
     interrupt_interviews, router as interviews_router, start_interview_worker, stop_interview_worker,
@@ -72,6 +73,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Interview Workbench", lifespan=lifespan)
 app.include_router(resumes_router)
+app.include_router(speech_router)
 app.include_router(interview_plans_router)
 app.include_router(interviews_router)
 
