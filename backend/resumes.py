@@ -1,7 +1,6 @@
 """管理简历上传、版本去重和分析。上传依次调用 parse_resume、reserve_resume，再为新版本调度 process_resume。"""
 
 from itertools import chain
-import hashlib
 import logging
 import re
 import unicodedata
@@ -18,6 +17,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, update
 from starlette.concurrency import run_in_threadpool
 
+from backend.digests import text_digest
 from backend.config import settings
 from backend.db import SessionLocal
 from backend.document_parser import DocumentParseError, read_document_bytes
@@ -249,7 +249,7 @@ def resume_out(resume: ResumeVersion, *, detail: bool = False) -> dict:
 
 def reserve_resume(filename: str, content: str) -> tuple[dict, bool]:
     """按正文哈希查重，返回简历详情和是否复用。仅未复用时需要启动分析。"""
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    digest = text_digest(content)
     with SessionLocal.begin() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         resume = db.scalar(select(ResumeVersion).where(ResumeVersion.content_hash == digest))

@@ -8,15 +8,12 @@ import httpx
 import pytest
 
 from backend.llm import transport as llm, structured_output as structured_output
-
-
-HTTP_CLIENT = httpx.Client
+from tests.llm.mock_http import mock_http
 
 
 def mock_transport(monkeypatch, replies):
     requests, sleeps = [], []
     replies = iter(replies)
-    original_client = HTTP_CLIENT
 
     def handle(request):
         requests.append(request)
@@ -25,8 +22,7 @@ def mock_transport(monkeypatch, replies):
             raise reply
         return reply
 
-    transport = httpx.MockTransport(handle)
-    monkeypatch.setattr(llm.httpx, "Client", lambda **kw: original_client(transport=transport, **kw))
+    mock_http(monkeypatch, handle)
     monkeypatch.setattr(llm.time, "sleep", sleeps.append)
     return requests, sleeps
 
@@ -145,3 +141,23 @@ def test_invalid_endpoint_is_not_retried_or_exposed(monkeypatch):
 
 def test_retry_after_invalid_value_uses_backoff():
     assert llm._retry_delay(httpx.Response(429, headers={"Retry-After": "nan"}), 1, 5) == 1
+
+
+def test_provider_extensions_stay_in_body_and_response(monkeypatch):
+    message = {"role": "assistant", "content": None, "reasoning_content": "trace", "tool_calls": []}
+    usage = {"prompt_cache_hit_tokens": 8}
+    reply = httpx.Response(200, json={"choices": [{"message": message}], "usage": usage})
+    requests, _ = mock_transport(monkeypatch, [reply])
+    params = {"thinking": {"type": "enabled"}, "timeout": 9}
+    result = llm.complete(config(timeout=12), llm.ChatRequest([], params))
+    assert json.loads(requests[0].content) == {"model": "test-model", "messages": [], **params}
+    assert requests[0].extensions["timeout"]["read"] == 12
+    assert result.message == message
+    assert result.usage == usage
+
+
+def test_invalid_port_is_safe_before_sdk_initialization():
+    invalid = llm.LLMConfig("https://private.example:invalid", "private-key", "model")
+    with pytest.raises(llm.LLMError, match="request") as error:
+        llm.complete(invalid, llm.ChatRequest([]))
+    assert "private" not in str(error.value)

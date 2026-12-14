@@ -7,6 +7,7 @@ import httpx
 
 from backend.llm import transport as llm, diagnostics as diagnostics
 from backend.llm.transport import ChatRequest, ChatResponse, LLMConfig
+from tests.llm.mock_http import mock_http
 
 
 def test_failure_artifact_preserves_request_response_and_redacts_secrets(tmp_path, monkeypatch, caplog):
@@ -41,9 +42,7 @@ def test_failure_artifacts_are_unique_and_io_failure_is_nonfatal(tmp_path, monke
 
 def test_http_failure_records_payload_and_raw_response_without_auth_header(tmp_path, monkeypatch):
     monkeypatch.setattr(diagnostics.settings, 'data_dir', tmp_path)
-    client = httpx.Client
-    transport = httpx.MockTransport(lambda _: httpx.Response(400, text='upstream error with test-secret'))
-    monkeypatch.setattr(llm.httpx, 'Client', lambda **kw: client(transport=transport, **kw))
+    mock_http(monkeypatch, lambda _: httpx.Response(400, text='upstream error with test-secret'))
     try:
         llm.complete(LLMConfig('https://example.com/v1', 'test-secret', 'model'),
                      ChatRequest([{'role': 'user', 'content': 'candidate answer'}]))
