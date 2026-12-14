@@ -1,4 +1,4 @@
-"""Explicit Registry operations: python -m backend.prompts.registry --help."""
+"""管理 Phoenix 提示词版本与发布。运行 python -m backend.prompts.registry --help 查看子命令。"""
 
 import argparse
 import json
@@ -55,6 +55,7 @@ def registry_model() -> dict:
 
 def initialize(supplier: PhoenixPromptSupplier, names: list[str], publish: bool = False,
                *, model: dict | None = None) -> list[dict]:
+    """按名称初始化提示词，只有显式传入 publish=True 时才执行发布。"""
     results = []
     for name in names:
         prompt = published(name)

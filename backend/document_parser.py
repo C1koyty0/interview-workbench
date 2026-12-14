@@ -1,3 +1,5 @@
+"""按文件名后缀解析文档字节。需要分段时调用 read_document_sections，全文调用 read_document_bytes。"""
+
 import io
 import re
 
@@ -33,6 +35,7 @@ def _pdf_sections(content: bytes) -> list[str]:
 
 
 def read_document_sections(filename: str, content: bytes) -> list[str]:
+    """传入原始文件名和字节，按阅读顺序返回文本段。PDF 提取文本过短时拒绝使用。"""
     suffix = filename.lower().rsplit(".", 1)[-1] if "." in filename else "txt"
     if suffix == "pdf":
         try:

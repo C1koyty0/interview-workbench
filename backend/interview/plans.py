@@ -1,4 +1,4 @@
-"""Internal interview plans; public responses deliberately expose status only."""
+"""管理内部面试计划。先调用 reserve_plan，根据调度标志决定是否后台执行 process_plan。"""
 
 import copy
 import hashlib
@@ -65,6 +65,7 @@ def digest(value: dict) -> str:
 
 
 def source_snapshot(resume: ResumeVersion) -> tuple[dict, str]:
+    """冻结简历和深挖结果，返回快照及用于识别输入变化的摘要值。"""
     deep_dive = validated_deep_dive(resume)
     snapshot = {
         "resume_id": resume.id, "content_hash": resume.content_hash, "content": resume.content,
@@ -76,6 +77,7 @@ def source_snapshot(resume: ResumeVersion) -> tuple[dict, str]:
 
 
 def validate_plan(data: dict, snapshot: dict) -> dict:
+    """根据来源快照核验最终计划的维度、题目和深挖点引用。"""
     plan = PlanContent.model_validate(data)
     dimensions = [item.dimension for item in plan.dimensions]
     if len(dimensions) != len(set(dimensions)):
@@ -90,6 +92,7 @@ def validate_plan(data: dict, snapshot: dict) -> dict:
 
 
 def plan_out(plan: InterviewPlan) -> dict:
+    """只返回计划状态等公开信息，隐藏题目与评分标准。"""
     return {key: getattr(plan, key) for key in (
         "id", "resume_id", "status", "error", "created_at", "completed_at",
     )}
@@ -167,6 +170,7 @@ def _reserve_plan(resume_id: int, request_id: str, *, force: bool = False, templ
 
 
 def reserve_plan(resume_id: int, request_id: str, *, force: bool = False) -> tuple[dict, bool, bool]:
+    """返回计划状态、是否复用、是否需要调度。相同 request_id 用于重放同一次请求。"""
     result = _reserve_plan(resume_id, request_id, force=force)
     if result is not None:
         return result
@@ -175,6 +179,7 @@ def reserve_plan(resume_id: int, request_id: str, *, force: bool = False) -> tup
 
 
 def save_steps(plan_id: int, steps: dict) -> None:
+    """仅向运行中的计划写入阶段进度，避免迟到的结果覆盖终态。"""
     with SessionLocal.begin() as db:
         item = db.get(InterviewPlan, plan_id)
         if item.status != 'running':
@@ -183,6 +188,7 @@ def save_steps(plan_id: int, steps: dict) -> None:
 
 
 def validation_feedback(exc: Exception) -> str:
+    """将校验异常整理成供模型修正输出的简短反馈。"""
     if isinstance(exc, ValidationError):
         issues = [{'field': list(row['loc']), 'type': row['type']} for row in exc.errors()]
         return json.dumps(issues[:12], ensure_ascii=False)
@@ -208,6 +214,7 @@ def failure_kind(exc: Exception) -> str:
 
 def run_step(plan_id: int, name: str, payload: dict, prompt: dict, generation: dict,
              config: LLMConfig, steps: dict, validator: Callable[[dict], dict]) -> dict:
+    """执行单个生成阶段，校验模型输出并记录尝试结果。"""
     task = steps[name]
     template = PromptSnapshot.model_validate(prompt['steps'][name])
     if 'messages' not in task:
@@ -272,6 +279,7 @@ def run_step(plan_id: int, name: str, payload: dict, prompt: dict, generation: d
 
 
 def process_steps(plan_id: int, snapshot: dict, prompt: dict, generation: dict, steps: dict) -> None:
+    """复用已完成的阶段，按出题、生成评分标准的顺序组装计划。"""
     result = None
     error = None
     try:
@@ -321,6 +329,7 @@ def process_steps(plan_id: int, snapshot: dict, prompt: dict, generation: dict, 
                      completed_at=datetime.now(timezone.utc)))
 
 
+# 后台按计划 ID 读取冻结输入，执行生成并保存最终状态。
 @traced('process_plan')
 def process_plan(plan_id: int) -> None:
     with SessionLocal.begin() as db:
@@ -391,6 +400,7 @@ def process_plan(plan_id: int) -> None:
 
 
 def interrupt_plans(db: Session) -> None:
+    """服务启动时标记上次未完成的计划，事务由调用方提交。"""
     db.execute(update(InterviewPlan).where(InterviewPlan.status.in_(["queued", "running"])).values(
         status="failed", error="服务中断，计划未完成，请重新生成", completed_at=datetime.now(timezone.utc),
     ))
@@ -406,6 +416,7 @@ class RetryPlanInput(BaseModel):
 
 
 def reserve_retry(plan_id: int, request_id: str) -> tuple[dict, bool]:
+    """登记重试请求，返回计划状态和是否需要重新调度。"""
     with SessionLocal.begin() as db:
         db.connection().exec_driver_sql('BEGIN IMMEDIATE')
         item = db.get(InterviewPlan, plan_id)

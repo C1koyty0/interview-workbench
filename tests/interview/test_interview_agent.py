@@ -1,4 +1,4 @@
-"""Decision and lifecycle checks, using synthetic model responses only."""
+"""验证面试工具决策、状态更新和会话生命周期。"""
 
 import copy
 import json

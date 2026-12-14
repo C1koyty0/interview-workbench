@@ -1,4 +1,4 @@
-"""Small model contracts and code-owned references for staged interview plans."""
+"""定义出题和评分标准两个阶段的输入与校验规则。两个阶段均通过后调用 assemble_plan。"""
 
 import json
 import re
@@ -46,6 +46,7 @@ STEP_PROMPTS = {'questions': 'resume-agent-questions', 'criteria': 'resume-agent
 
 
 def validate_questions(value: dict, source: dict) -> dict:
+    """核对题目所属维度和简历来源，返回后续评分阶段使用的题目结构。"""
     design = QuestionDesign.model_validate(value).model_dump()
     names = [row['dimension'] for row in design['dimensions']]
     if len(set(names)) != len(names):
@@ -76,12 +77,14 @@ def validate_questions(value: dict, source: dict) -> dict:
 
 
 def questions_input(source: dict) -> dict:
+    """从简历快照中提取出题所需的正文、摘要和深挖点。"""
     return {'content': source['content'], 'summary': source['summary'],
             'points': [{key: point[key] for key in ('title', 'evidence', 'reason', 'priority', 'directions')}
                        for point in source['points']]}
 
 
 def criteria_input(source: dict, questions: dict) -> dict:
+    """用第一阶段已校验的题目构造评分标准请求。"""
     refs = {ref for question in questions['questions'] for ref in question['source_point_refs']}
     return {
         'dimensions': [{'dimension': row['dimension']} for row in questions['dimensions']],
@@ -91,6 +94,7 @@ def criteria_input(source: dict, questions: dict) -> dict:
 
 
 def validate_criteria(value: dict, questions: dict) -> dict:
+    """核对评分标准覆盖的维度，并补回出题阶段的维度 ID。"""
     result = CriteriaDesign.model_validate(value).model_dump()
     names = [row['dimension'] for row in result['dimensions']]
     if len(names) != len(set(names)) or set(names) != {row['dimension'] for row in questions['dimensions']}:
@@ -100,6 +104,7 @@ def validate_criteria(value: dict, questions: dict) -> dict:
 
 
 def assemble_plan(questions: dict, criteria: dict) -> dict:
+    """按维度 ID 合并两阶段结果，去掉阶段内部使用的标识。"""
     standards = {row['dimension_id']: row['scoring_criteria'] for row in criteria['dimensions']}
     return {
         'dimensions': [{'dimension': row['dimension'], 'scoring_criteria': standards[row['dimension_id']]}

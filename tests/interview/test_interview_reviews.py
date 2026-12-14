@@ -1,3 +1,5 @@
+"""验证结束快照、分组点评和子任务重试。"""
+
 import copy
 import json
 from threading import Barrier

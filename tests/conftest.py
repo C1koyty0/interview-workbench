@@ -1,4 +1,4 @@
-"""Business tests use published synthetic dependencies, never a live Registry."""
+"""自动为测试配置临时数据库和离线提示词，单个用例无需手动加载。"""
 
 import pytest
 

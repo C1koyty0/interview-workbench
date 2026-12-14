@@ -1,4 +1,4 @@
-"""Atomic examination edits and interview advancement; runtime owns publication."""
+"""定义面试工具允许的状态变更。调用 apply_update 在会话副本上应用操作，发布由会话层负责。"""
 
 from copy import deepcopy
 from collections.abc import Callable
@@ -89,6 +89,7 @@ Operation = MaintainState | MainUpdate | FollowUpdate | EndUpdate
 
 
 def apply_update(state: ActiveInterview, update: Operation, make_message: Callable) -> dict:
+    """校验并修改传入状态，需要新增消息时调用 make_message，返回写入工具历史的结果。"""
     progress = deepcopy(state.examination)
     questions = progress.setdefault('questions', [])
     if isinstance(update, MaintainState):

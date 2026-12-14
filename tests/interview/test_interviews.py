@@ -1,3 +1,5 @@
+"""验证从创建到结束的面试接口、计时和请求去重。"""
+
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor

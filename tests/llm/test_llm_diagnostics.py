@@ -1,3 +1,5 @@
+"""验证本地失败诊断的写入和敏感信息处理。"""
+
 import json
 import stat
 

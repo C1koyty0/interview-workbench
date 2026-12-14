@@ -1,3 +1,5 @@
+"""构建面试模型请求。调用 FullHistoryContextBuilder().build(state, now) 获取尚未发送的 ChatRequest。"""
+
 import json
 from datetime import datetime
 from typing import Protocol
@@ -19,6 +21,7 @@ class ContextBuilder(Protocol):
 
 class FullHistoryContextBuilder:
     def build(self, state: ActiveInterview, now: datetime) -> ChatRequest:
+        """合并工具历史和待处理回答，加入计时与考察进度。超出字符预算时拒绝截断历史。"""
         from copy import deepcopy
         from backend.interview.updates import TOOLS
 
@@ -57,6 +60,7 @@ class FullHistoryContextBuilder:
 
 
 def model_examination(examination: dict) -> dict:
+    """只投影模型推进面试所需的题目字段和当前步骤。"""
     keys = ('id', 'dimension_id', 'objective', 'question', 'pending_points', 'assessment')
     result = {'questions': [{key: q[key] for key in keys if key in q}
                             for q in examination.get('questions', [])]}

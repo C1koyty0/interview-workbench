@@ -1,4 +1,4 @@
-"""Bounded review-output repair, independent of persistence and review policy."""
+"""通过 call_review 调用点评模型，由调用方提供校验函数，本模块限制输出修复次数。"""
 
 from copy import deepcopy
 import json

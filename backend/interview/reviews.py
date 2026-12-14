@@ -1,4 +1,4 @@
-"""Frozen, independently retryable interview grading tasks."""
+"""管理面试结束后的点评任务。结束时用 frozen_review 固定输入，后台通过 process_review 执行。"""
 
 import copy
 from contextvars import copy_context
@@ -30,6 +30,7 @@ PROMPT_VERSION = 'interview-review-v1'
 
 def frozen_review(plan: dict, messages: list[dict], context: dict | None = None,
                   prompts: dict | None = None, errors: dict | None = None) -> dict:
+    """根据结束时的计划、消息和上下文创建点评快照，供后续执行和重试共用。"""
     review = {'input': {'plan': copy.deepcopy(plan), 'messages': copy.deepcopy(messages), 'context': context or {}},
             'prompt_version': PROMPT_VERSION, 'prompts': prompts,
             'prompt_errors': errors or {},
@@ -43,6 +44,7 @@ def frozen_review(plan: dict, messages: list[dict], context: dict | None = None,
 
 
 def public_review(review: dict | None) -> dict | None:
+    """筛选可展示的点评状态和结果，避免暴露内部任务输入。"""
     if not review or 'tasks' not in review:
         return None
     tasks = {name: {key: task.get(key) for key in ('status', 'result', 'error')}
@@ -57,6 +59,7 @@ def public_review(review: dict | None) -> dict | None:
 
 
 def answered_questions(data: dict) -> set[str]:
+    """优先使用已冻结的题目 ID，旧记录按问题后是否紧跟用户消息推断。"""
     if 'answered_question_ids' in data:
         return set(data['answered_question_ids'])
     messages = data['messages']
@@ -72,6 +75,7 @@ def text(value, path: str = 'review') -> str:
 
 
 def check_coverage(rows, key: str, expected: set[str], path: str) -> None:
+    """按指定字段核对结果集合，防止引用重复、遗漏或越界。"""
     if not isinstance(rows, list):
         raise ValueError(path + ': 必须为数组')
     found = []
@@ -87,6 +91,7 @@ def check_coverage(rows, key: str, expected: set[str], path: str) -> None:
 
 
 def validate_result(name: str, value: dict, data: dict) -> dict:
+    """按任务类型校验点评内容和证据覆盖范围。"""
     from backend.interview.review_calls import ReviewInputConflict
     if value.get('input_issue'):
         raise ReviewInputConflict(json.dumps(value['input_issue'], ensure_ascii=False))
@@ -144,6 +149,7 @@ def request_for(name: str, data: dict) -> ChatRequest:
 
 
 def aggregate(item: InterviewSession, review: dict) -> None:
+    """根据子任务状态更新会话的点评状态和结果。"""
     states = [task['status'] for task in review['tasks'].values()]
     item.review = review
     item.review_status = ('complete' if all(s == 'complete' for s in states) else
@@ -152,6 +158,7 @@ def aggregate(item: InterviewSession, review: dict) -> None:
 
 
 def update_grouped_review(session_id: str, update) -> dict:
+    """在写事务中读取最新快照，调用 update(review) 原地修改后重新汇总。"""
     with SessionLocal.begin() as db:
         db.connection().exec_driver_sql('BEGIN IMMEDIATE')
         item = db.get(InterviewSession, session_id)
@@ -180,6 +187,7 @@ def review_error(exc: Exception) -> str:
     return '点评失败，请检查模型设置后重试'
 
 
+# 执行一个主问题组的点评，记录结果或失败信息。
 @traced('review_main_question')
 def run_main_question(session_id: str, data: dict, group: dict, child: dict, template: dict, config) -> None:
     from backend.interview.review_calls import call_review
@@ -204,6 +212,7 @@ def run_main_question(session_id: str, data: dict, group: dict, child: dict, tem
 
 
 def process_grouped_review(session_id: str, review: dict, names: list[str]) -> None:
+    """协调分题点评和依赖分题结果的汇总任务。"""
     from backend.interview.review_calls import call_review
     prompts = dict(review.get('prompts') or {})
     try:
@@ -297,6 +306,7 @@ def process_grouped_review(session_id: str, review: dict, names: list[str]) -> N
         update_grouped_review(session_id, fail)
 
 
+# 执行独立点评子任务并保存该任务的结果。
 @traced('run_child')
 def run_child(session_id: str, name: str, data: dict, config) -> None:
     from backend.interview.review_calls import call_review
@@ -329,6 +339,7 @@ def run_child(session_id: str, name: str, data: dict, config) -> None:
         aggregate(item, review)
 
 
+# 领取指定会话中排队的点评任务，已离开排队状态时直接返回。
 @traced('process_review')
 def process_review(session_id: str) -> None:
     with SessionLocal.begin() as db:
@@ -409,6 +420,7 @@ def dispatch_reviews() -> None:
 
 
 def retry_review(session_id: str) -> None:
+    """将可重试的失败任务重新入队，保留已完成的结果。"""
     with SessionLocal.begin() as db:
         db.connection().exec_driver_sql('BEGIN IMMEDIATE')
         item = db.get(InterviewSession, session_id)

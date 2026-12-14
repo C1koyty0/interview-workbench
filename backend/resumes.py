@@ -1,3 +1,5 @@
+"""管理简历上传、版本去重和分析。上传依次调用 parse_resume、reserve_resume，再为新版本调度 process_resume。"""
+
 from itertools import chain
 import hashlib
 import logging
@@ -58,6 +60,7 @@ class ResumeHTMLParser(HTMLParser):
 
 
 def parse_resume(filename: str, content: bytes) -> str:
+    """从上传内容提取并校验正文，返回用于去重和分析的文本。"""
     suffix = PurePosixPath(filename).suffix.lower()
     try:
         if suffix == ".pdf":
@@ -119,6 +122,7 @@ OPTIMIZATION_SYSTEM = published('resume-optimization').messages[0].content
 
 
 def analyze_part(kind: str, content: str, bundle: dict | None = None) -> dict:
+    """按 kind 执行单项分析并校验模型输出，传入 bundle 可复用已冻结的提示词。"""
     bundle = bundle or freeze_bundle('resume-deep-dive' if kind == 'deep_dive' else 'resume-optimization')
     data = chat_json(*prompt_arguments(bundle, {'body': content}), max_tokens=8000, prompt_bundle=bundle)
     if kind == "optimization":
@@ -147,6 +151,7 @@ def analysis_error(exc: Exception) -> str:
     return "简历分析失败，请检查模型配置后重试"
 
 
+# 后台按版本 ID 执行分析，分别记录深挖和优化建议的结果与错误。
 @traced('process_resume')
 def process_resume(resume_id: int) -> None:
     with SessionLocal.begin() as db:
@@ -209,6 +214,7 @@ def process_resume(resume_id: int) -> None:
 
 
 def validated_deep_dive(resume: ResumeVersion) -> dict:
+    """校验简历的深挖结果，供生成面试计划时使用。"""
     analysis = resume.analysis
     if not isinstance(analysis, dict) or analysis.get('deep_dive_error'):
         raise ValueError('请先完成简历深挖分析，再生成面试计划')
@@ -242,6 +248,7 @@ def resume_out(resume: ResumeVersion, *, detail: bool = False) -> dict:
 
 
 def reserve_resume(filename: str, content: str) -> tuple[dict, bool]:
+    """按正文哈希查重，返回简历详情和是否复用。仅未复用时需要启动分析。"""
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     with SessionLocal.begin() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -292,6 +299,7 @@ def get_resume(resume_id: int):
         return resume_out(resume, detail=True)
 
 
+# 重试失败的分析，或为已完成的旧版本补充优化建议。
 @router.post("/{resume_id}/retry", status_code=202)
 def retry_resume(resume_id: int, background: BackgroundTasks):
     with SessionLocal.begin() as db:
@@ -309,6 +317,7 @@ def retry_resume(resume_id: int, background: BackgroundTasks):
     return result
 
 
+# 为已有版本重新发起分析，排队或运行中的版本不能重复提交。
 @router.post('/{resume_id}/reanalyze', status_code=202)
 def reanalyze_resume(resume_id: int, background: BackgroundTasks):
     with SessionLocal.begin() as db:

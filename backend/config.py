@@ -1,3 +1,5 @@
+"""从环境变量和 .env 读取配置。业务模块直接导入 settings，变量前缀为 INTERVIEW_WORKBENCH_。"""
+
 from pathlib import Path
 from typing import Literal
 

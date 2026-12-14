@@ -1,4 +1,4 @@
-"""Optional OpenInference-compatible OTLP tracing, isolated from business results."""
+"""为业务调用添加可选的 OTLP 追踪。函数用 @traced(name)，局部操作用 with span(name)。"""
 
 import inspect
 import json
@@ -49,6 +49,7 @@ def shutdown_tracing() -> None:
 
 
 def safe_json(value, secret: str = '') -> str:
+    """序列化并遮盖配置中的密钥和传入的 secret，正文仍可能含有个人信息。"""
     content = json.dumps(value, ensure_ascii=False)
     for key in (secret, settings.openai_api_key, settings.phoenix_registry_key):
         if key:
@@ -76,6 +77,7 @@ def span(name: str, kind: str = 'CHAIN', attributes: dict | None = None):
 
 
 def mark_failure(category: str, artifact_id: str | None = None) -> None:
+    """在当前追踪中记录错误类别，可用 artifact_id 关联本地诊断文件。"""
     current = trace.get_current_span()
     current.set_status(Status(StatusCode.ERROR, category))
     if artifact_id:

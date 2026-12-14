@@ -1,3 +1,5 @@
+"""为需要 JSON 对象的任务提供 chat_json。只解析已有文本时调用 parse_json_object。"""
+
 import json
 import logging
 import re
@@ -14,6 +16,7 @@ logger = logging.getLogger("interview_workbench")
 
 
 def parse_json_object(content: str) -> dict:
+    """接受纯 JSON 或 Markdown 代码块，顶层不是对象时抛出 ValueError。"""
     content = content.strip()
     fence = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\n?```", content, flags=re.DOTALL | re.IGNORECASE)
     if fence:
@@ -31,6 +34,7 @@ def configured_llm() -> LLMConfig:
     )
 
 
+# 传入系统提示和用户内容，返回解析后的字典。设 repair=False 可禁用模型修复。
 @traced('chat_json')
 def chat_json(system: str, user: str | list[dict], max_tokens: int = 1800,
               *, config: LLMConfig | None = None, repair: bool = True, prompt_bundle: dict | None = None) -> dict:

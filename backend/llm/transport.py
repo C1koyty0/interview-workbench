@@ -1,4 +1,4 @@
-"""OpenAI-compatible communication, independent of application configuration."""
+"""发送兼容 OpenAI 的对话请求。调用 complete(config, request) 获取 ChatResponse。"""
 
 import hashlib
 import math
@@ -74,6 +74,7 @@ def _retry_delay(response: httpx.Response | None, attempt: int, maximum: float) 
 
 
 def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
+    """按传入配置发送请求并处理重试，业务层负责校验回答内容。"""
     from backend.llm.diagnostics import record_failure
     from backend.tracing import span, safe_json
 
@@ -168,6 +169,7 @@ def _record_transport_response(config, request, response, error, attempt):
 
 
 def _decode_response(response: httpx.Response) -> ChatResponse:
+    """从 HTTP 响应中提取模型消息和用量，保留工具调用信息。"""
     try:
         data = response.json()
         if not isinstance(data, dict):

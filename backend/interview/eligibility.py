@@ -1,4 +1,4 @@
-"""Freeze one semantic evidence set for both independent review tasks."""
+"""为各点评任务统一判定哪些问题有可用的回答证据。"""
 
 import json
 from dataclasses import replace
@@ -11,6 +11,7 @@ from backend.prompts.contracts import PromptSnapshot
 
 def classify_evidence(data: dict, config, template: dict, *, previous_attempt: dict | None = None,
                       on_failure=None) -> list[str]:
+    """根据冻结对话返回通过校验的问题 ID 列表，重试时可传入 previous_attempt。"""
     prompt = PromptSnapshot.model_validate(template)
     from backend.interview.context import MAX_CONTEXT_CHARS
     payload = json.dumps(data, ensure_ascii=False)
