@@ -1,3 +1,5 @@
+"""验证计划生成、重复请求和失败重试。"""
+
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor

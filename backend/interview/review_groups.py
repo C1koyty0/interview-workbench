@@ -1,4 +1,4 @@
-"""Deterministic question grouping and evidence contracts for final reviews."""
+"""将对话按主问题分组，约束单题点评和汇总可以引用的证据。"""
 
 import copy
 import json
@@ -8,6 +8,7 @@ WORKFLOW = 'main-question-v1'
 
 
 def group_questions(messages: list[dict], examination: dict) -> list[dict]:
+    """依据主问题归属把追问和回答归入对应题组。"""
     groups = []
     by_id = {}
     for item in examination.get('questions', []):
@@ -34,11 +35,13 @@ def question_ids(group: dict) -> set[str]:
 
 
 def active_groups(data: dict) -> list[dict]:
+    """仅保留至少有一道题通过回答资格判定的题组。"""
     ids = set(data['answered_question_ids'])
     return [group for group in data['main_question_groups'] if question_ids(group) & ids]
 
 
 def local_input(data: dict, group: dict) -> dict:
+    """为单组点评提取对应的考察维度和对话证据。"""
     dimension = next(d for d in data['plan']['dimensions'] if d['dimension'] == group['dimension_id'])
     return {'main_question': group, 'dimension': dimension,
             'answered_question_ids': sorted(question_ids(group) & set(data['answered_question_ids'])),
@@ -47,6 +50,7 @@ def local_input(data: dict, group: dict) -> dict:
 
 
 def validate_local(value: dict, data: dict, group: dict) -> dict:
+    """校验单题点评结构及其引用是否属于当前题组。"""
     from backend.interview.review_calls import ReviewInputConflict, ValidationFeedback
 
     if value.get('input_issue'):
@@ -80,6 +84,7 @@ def validate_local(value: dict, data: dict, group: dict) -> dict:
 
 
 def validate_summary_references(value: dict, data: dict) -> None:
+    """检查汇总中的引用能否追溯到冻结的点评输入。"""
     from backend.interview.review_calls import ReviewInputConflict, ValidationFeedback
 
     if value.get('input_issue'):

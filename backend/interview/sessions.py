@@ -1,4 +1,4 @@
-"""Single-process text interviews with server-owned timing and frozen results."""
+"""管理单进程文字面试。创建并准备首问后进入会话，每次提交回答后按调度标志生成下一轮。"""
 
 import copy
 import json
@@ -41,6 +41,7 @@ def utcnow() -> datetime:
 
 
 def session_out(item: InterviewSession, state: ActiveInterview | None = None) -> dict:
+    """生成公开会话详情，传入活动状态时优先展示实时进度。"""
     def timestamp(value):
         return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
 
@@ -58,6 +59,7 @@ def session_out(item: InterviewSession, state: ActiveInterview | None = None) ->
 
 
 def authorized(session_id: str, token: str | None) -> ActiveInterview:
+    """校验会话令牌并返回活动状态副本。"""
     state = store.read(session_id)
     if state is None:
         raise HTTPException(409, "活动面试不可恢复，请查看结束记录或重新开始")
@@ -67,6 +69,7 @@ def authorized(session_id: str, token: str | None) -> ActiveInterview:
 
 
 def create_interview(resume_id: int, request_id: str) -> tuple[dict, bool]:
+    """按 request_id 去重，返回会话信息和是否需要后台调用 prepare_interview。"""
     with store.transaction():
         with SessionLocal.begin() as db:
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -101,6 +104,7 @@ def create_interview(resume_id: int, request_id: str) -> tuple[dict, bool]:
         return result, True
 
 
+# 获取或生成计划并准备首问，等待用户进入后再计时。
 @traced('prepare_interview')
 def prepare_interview(session_id: str) -> None:
     with store.transaction():
@@ -164,6 +168,7 @@ def prepare_interview(session_id: str) -> None:
 
 
 def commit_reply(state, reply):
+    """应用工具操作并把结果追加到协议历史，返回追踪属性。"""
     update, call_id = reply
     before = state.examination
     result = apply_update(state, update, message)
@@ -172,6 +177,7 @@ def commit_reply(state, reply):
     return update_attributes(state, update, call_id, before)
 
 
+# 为当前请求绑定状态检查和发布回调，驱动面试工具循环。
 @traced('request_reply')
 def request_reply(request: ChatRequest, session_id: str, request_id: str, state: ActiveInterview):
     from backend.interview.model import turn_parameters
@@ -231,6 +237,7 @@ def log_reply_failure(session_id: str, request_id: str, exc: Exception, response
     return detail
 
 def message(role: str, content: str, request_id: str | None = None, *, finished: bool = False) -> dict:
+    """构造对话消息，使用 request_id 关联本轮提交。"""
     result = {'id': str(uuid.uuid4()), 'role': role, 'content': content, 'created_at': utcnow().isoformat()}
     if role == 'assistant':
         result['question_id'] = result['id']
@@ -241,6 +248,7 @@ def message(role: str, content: str, request_id: str | None = None, *, finished:
 
 
 def enter_interview(session_id: str, token: str | None) -> dict:
+    """首问就绪后开始计时，重复进入不会重置截止时间。"""
     if authorized(session_id, token).phase == 'active':
         return get_active(session_id, token)
     with store.transaction():
@@ -276,6 +284,7 @@ def get_active(session_id: str, token: str | None) -> dict:
 
 
 def submit_answer(session_id: str, token: str | None, request_id: str, text: str) -> tuple[dict, bool]:
+    """使用相同 request_id 重试同一次提交，返回会话信息和是否需要调用 generate_turn。"""
     text = text.strip()
     if not text or len(text) > 12000:
         raise HTTPException(422, "回答需要1–12,000个字符")
@@ -314,6 +323,7 @@ def submit_answer(session_id: str, token: str | None, request_id: str, text: str
     return result, True
 
 
+# 后台生成本轮回复，发布前检查请求是否仍然有效。
 @traced('generate_turn')
 def generate_turn(session_id: str, request_id: str) -> None:
     with store.transaction():
@@ -365,6 +375,7 @@ def generate_turn(session_id: str, request_id: str) -> None:
         finish_interview(session_id, finish_reason)
 
 
+# 保存结束快照后移除活动状态。保存失败时保留对话以便重试。
 @traced('finish_interview')
 def finish_interview(session_id: str, reason: str = 'user_ended') -> dict:
     with store.transaction():
@@ -427,6 +438,7 @@ def finish_interview(session_id: str, reason: str = 'user_ended') -> dict:
 
 
 def interrupt_interviews(db) -> None:
+    """重启时结束失去内存状态的会话，并标记中断的点评任务。"""
     for item in db.scalars(select(InterviewSession).where(InterviewSession.status.in_(['preparing', 'ready', 'active', 'ending']))):
         item.status, item.end_reason, item.ended_at = 'ended', 'server_restart', utcnow()
         item.review_status, item.review_reason = 'skipped', 'transcript_unavailable'
@@ -442,6 +454,7 @@ def interrupt_interviews(db) -> None:
 
 
 def sweep_interviews() -> None:
+    """定期检查活动会话并处理已到期的面试。"""
     for session_id in store.ids():
         state = store.read(session_id)
         if not state:

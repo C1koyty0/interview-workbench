@@ -1,3 +1,5 @@
+"""FastAPI 服务入口。用 uvicorn backend.api:app 启动，路由在本模块统一注册。"""
+
 import logging
 import sys
 from logging.handlers import RotatingFileHandler
@@ -43,6 +45,7 @@ def get_db():
         yield db
 
 
+# 启动时初始化存储并处理上次中断的任务，退出时释放后台资源。
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
@@ -73,6 +76,7 @@ app.include_router(interview_plans_router)
 app.include_router(interviews_router)
 
 
+# 面试请求只返回通用错误，避免在校验详情中回显回答。
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request, exc: RequestValidationError):
     if request.url.path.startswith('/api/interviews'):
@@ -82,6 +86,7 @@ async def validation_error_handler(request, exc: RequestValidationError):
 
 
 async def check_origin(request, call_next):
+    """检查请求来源，拒绝不符合本地访问规则的请求。"""
     origin = request.headers.get("origin")
     if request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
         parsed = urlsplit(origin)
@@ -114,6 +119,7 @@ def get_settings():
     }
 
 
+# 保存模型配置并更新当前进程使用的设置。
 @app.patch("/api/settings")
 def update_settings(data: ModelSettingsInput, db: Session = Depends(get_db)):
     parsed = urlsplit(data.base_url)

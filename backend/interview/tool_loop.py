@@ -1,4 +1,4 @@
-"""Bounded interview tool execution; concrete tools own their state changes."""
+"""执行有次数限制的面试工具循环，由会话层提供模型调用和状态发布回调。"""
 
 import copy
 import json
@@ -27,6 +27,7 @@ class ReplyOutputError(ValueError):
 def run_tools(request: ChatRequest, state: ActiveInterview, request_id: str, *, config: LLMConfig,
               complete: Callable, current: Callable, publish: Callable, make_message: Callable,
               now: Callable, log_failure: Callable) -> tuple[Operation, str]:
+    """处理工具调用及纠错，返回待提交的推进操作和对应的工具调用 ID。"""
     known = {p.get('_request_id') for p in state.protocol}
     for item in state.messages:
         if item['role'] == 'user' and item.get('request_id') not in known:

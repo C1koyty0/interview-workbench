@@ -1,4 +1,4 @@
-"""Platform-neutral prompt snapshots and safe, single-pass text rendering."""
+"""定义提示词快照和供应方接口。使用快照的 render(values) 渲染消息。"""
 
 import hashlib
 import json
@@ -57,6 +57,7 @@ class PromptSnapshot(BaseModel):
         return self
 
     def render(self, values: dict[str, str] | None = None, *, slots: tuple[str, ...] | None = None) -> list[dict]:
+        """单次替换模板变量，变量值中的占位符不会被再次展开。"""
         values = values or {}
         if set(values) != set(self.variables) or any(not isinstance(v, str) for v in values.values()):
             raise PromptError('template_variables')
@@ -66,6 +67,7 @@ class PromptSnapshot(BaseModel):
                 for m in self.messages if slots is None or m.slot in slots]
 
     def reference(self) -> dict:
+        """返回用于追踪版本的元数据，不包含提示词正文。"""
         return {key: getattr(self, key) for key in
                 ('name', 'supplier', 'prompt_id', 'version', 'content_hash', 'selector', 'source')}
 

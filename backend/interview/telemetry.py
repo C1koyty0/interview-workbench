@@ -1,4 +1,4 @@
-"""Code-owned interview observations; no model fields or semantic judgments."""
+"""记录面试请求和状态变更的追踪信息，只使用程序可观测的数据。"""
 
 import hashlib
 import json
@@ -11,6 +11,7 @@ def _size(value) -> int:
 
 
 def context_attributes(state, request, request_id: str, attempt: int) -> dict:
+    """统计本次请求的上下文规模并关联会话和尝试次数。"""
     attrs = {
         'session.id': state.id, 'interview.request_id': request_id,
         'interview.attempt': attempt,
@@ -29,6 +30,7 @@ def context_attributes(state, request, request_id: str, attempt: int) -> dict:
 
 
 def update_attributes(state, update, call_id: str, before: dict) -> dict:
+    """用更新前的考察记录和当前状态生成变更属性。"""
     old_questions = before.get('questions', [])
     questions = state.examination.get('questions', [])
     old = old_questions[-1] if old_questions else {}

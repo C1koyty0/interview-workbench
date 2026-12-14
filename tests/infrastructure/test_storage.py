@@ -1,3 +1,5 @@
+"""验证新库建表和应用启动后的健康检查。"""
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect
 

@@ -1,4 +1,4 @@
-"""Verified interviewer-specific provider parameters; transport stays neutral."""
+"""提供面试轮次专用的模型参数。将 turn_parameters(config) 的结果合入请求参数。"""
 
 from urllib.parse import urlparse
 

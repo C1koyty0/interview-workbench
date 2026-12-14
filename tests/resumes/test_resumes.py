@@ -1,3 +1,5 @@
+"""验证简历上传、版本复用和分析任务。"""
+
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 

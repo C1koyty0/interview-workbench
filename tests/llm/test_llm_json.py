@@ -1,3 +1,5 @@
+"""验证模型 JSON 输出的解析和修复。"""
+
 import json
 
 import httpx

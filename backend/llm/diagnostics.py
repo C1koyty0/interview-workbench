@@ -1,4 +1,4 @@
-"""Private local failure artifacts; never served through application APIs."""
+"""将调用失败的诊断材料保存在本地，应用接口不提供文件访问。"""
 
 import json
 import logging
@@ -15,6 +15,7 @@ logger = logging.getLogger('interview_workbench')
 def record_failure(*, stage: str, request=None, response=None, error=None,
                    model: str | None = None, context: dict | None = None,
                    secrets: tuple[str, ...] = (), raw_response: str | None = None) -> str | None:
+    """写入脱敏后的诊断材料并返回关联 ID，记录失败时返回 None。"""
     artifact_id = uuid.uuid4().hex
     payload = {
         'id': artifact_id, 'created_at': datetime.now(timezone.utc).isoformat(),

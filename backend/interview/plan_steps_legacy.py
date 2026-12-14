@@ -1,4 +1,4 @@
-"""Frozen v1 step contracts, used only to resume historical ID-based plans."""
+"""仅供历史 v1 计划续跑，保留原有 ID 引用规则。新计划使用 plan_steps。"""
 
 import re
 from typing import Annotated
@@ -39,6 +39,7 @@ class CriteriaDesign(StepModel):
 
 
 def validate_questions(value: dict, source: dict) -> dict:
+    """按旧版契约检查模型返回的维度和来源引用。"""
     design = QuestionDesign.model_validate(value).model_dump()
     names = [row['dimension'] for row in design['dimensions']]
     if len(set(names)) != len(names):
@@ -69,6 +70,7 @@ def criteria_input(source: dict, questions: dict) -> dict:
 
 
 def validate_criteria(value: dict, questions: dict) -> dict:
+    """检查评分标准是否覆盖旧版题目中的维度 ID。"""
     result = CriteriaDesign.model_validate(value).model_dump()
     ids = [row['dimension_id'] for row in result['dimensions']]
     if len(ids) != len(set(ids)) or set(ids) != {row['dimension_id'] for row in questions['dimensions']}:
@@ -77,6 +79,7 @@ def validate_criteria(value: dict, questions: dict) -> dict:
 
 
 def assemble_plan(questions: dict, criteria: dict) -> dict:
+    """按旧版维度 ID 匹配评分标准，生成统一的计划结构。"""
     standards = {row['dimension_id']: row['scoring_criteria'] for row in criteria['dimensions']}
     return {
         'dimensions': [{'dimension': row['dimension'], 'scoring_criteria': standards[row['dimension_id']]}

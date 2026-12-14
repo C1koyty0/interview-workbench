@@ -1,3 +1,5 @@
+"""验证提示词版本选择、契约校验和本地回退。"""
+
 import pytest
 from pydantic import ValidationError
 

@@ -1,3 +1,5 @@
+"""定义 SQLAlchemy 数据表。通过数据库会话读写，接口返回字段由各业务模块筛选。"""
+
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text

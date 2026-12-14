@@ -1,4 +1,4 @@
-"""Serializable interview state, separate from request and worker resources."""
+"""保存活动面试状态。内存存储读写均使用副本，修改后须显式调用 write。"""
 
 from contextlib import contextmanager
 from copy import deepcopy
@@ -43,6 +43,7 @@ class MemoryInterviewStateStore:
         self._lock = RLock()
         self._states: dict[str, ActiveInterview] = {}
 
+# 用 with store.transaction() 锁住整段读改写操作，不提供异常回滚。
     @contextmanager
     def transaction(self) -> Iterator[None]:
         with self._lock:

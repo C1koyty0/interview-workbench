@@ -1,4 +1,4 @@
-"""Unified loading, contract validation and durable last-known-good fallback."""
+"""按名称加载和校验提示词。即时使用调用 load_prompt，需要跨重试复用时调用 freeze_bundle。"""
 
 import hashlib
 import json
@@ -17,6 +17,7 @@ CATALOG = Path(__file__).with_name('templates') / 'published.json'
 
 
 def published(name: str) -> PromptSnapshot:
+    """从内置目录读取契约基准，不查询远端当前版本。"""
     data = json.loads(CATALOG.read_text(encoding='utf-8'))
     if name not in data:
         raise PromptError('unknown_prompt')
@@ -26,6 +27,7 @@ def published(name: str) -> PromptSnapshot:
 
 
 def validate_contract(prompt: PromptSnapshot, expected: PromptSnapshot) -> None:
+    """对照内置契约检查供应方返回的模板是否可用。"""
     if prompt.name != expected.name or set(prompt.variables) != set(expected.variables) or [
         (m.slot, m.role) for m in prompt.messages] != [(m.slot, m.role) for m in expected.messages]:
         raise PromptError('template_contract')
@@ -56,6 +58,7 @@ class PromptLoader:
                 os.unlink(temp)
 
     def load(self, name: str, *, version: str | None = None) -> PromptSnapshot:
+        """按标签或指定版本获取快照，仅供应方暂时不可用时尝试本地回退。"""
         expected = published(name).model_copy(update={'supplier': self.supplier_name})
         selector = 'version:' + version if version else self.tag
         try:
@@ -94,11 +97,13 @@ def load_prompt(name: str, *, version: str | None = None) -> PromptSnapshot:
 
 
 def freeze_bundle(name: str) -> dict:
+    """同时保存业务模板和 JSON 修复模板，返回可持久化的字典。"""
     return {'base': load_prompt(name).model_dump(mode='json'),
             'repair': load_prompt('structured-json-repair').model_dump(mode='json')}
 
 
 def prompt_arguments(bundle: dict, values: dict[str, str] | None = None) -> tuple[str, str]:
+    """从冻结模板渲染 system 和 user 两段文本，可直接解包传给 chat_json。"""
     messages = PromptSnapshot.model_validate(bundle['base']).render(values)
     if len(messages) != 2 or [m['role'] for m in messages] != ['system', 'user']:
         raise PromptError('json_message_contract')

@@ -1,3 +1,5 @@
+"""验证追踪数据和业务执行之间的隔离。"""
+
 import json
 
 import pytest

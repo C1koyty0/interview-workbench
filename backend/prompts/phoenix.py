@@ -1,4 +1,4 @@
-"""Phoenix REST adapter. Reads never publish or move tags."""
+"""封装 Phoenix REST 请求。业务读取通过 loader，发布操作由 registry 发起。"""
 
 from urllib.parse import quote, urlsplit
 
@@ -37,6 +37,7 @@ class PhoenixPromptSupplier:
             raise PromptError('registry_response') from None
 
     def fetch(self, name: str, *, tag: str, version: str | None = None) -> PromptSnapshot:
+        """按标签或指定版本读取提示词并转换为统一快照。"""
         path = ('/prompt_versions/' + quote(version, safe='') if version else
                 '/prompts/' + quote(name, safe='') + '/tags/' + quote(tag, safe=''))
         data = self.request('GET', path)
@@ -64,6 +65,7 @@ class PhoenixPromptSupplier:
             raise PromptError('invalid_template') from None
 
     def version_payload(self, prompt: PromptSnapshot, *, model_name: str, model_provider: str) -> dict:
+        """将快照转换为创建版本所需的请求体，本方法不发送请求。"""
         return {'model_provider': model_provider, 'model_name': model_name,
                 'template_type': 'CHAT', 'template_format': 'MUSTACHE',
                 'invocation_parameters': {'type': model_provider.lower(), model_provider.lower(): {}},

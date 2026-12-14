@@ -1,4 +1,4 @@
-"""Core review repair boundaries, with no live model calls."""
+"""验证点评输出校验、修复次数和失败处理。"""
 
 import json
 
