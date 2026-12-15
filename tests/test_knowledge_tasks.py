@@ -134,3 +134,18 @@ def test_invalid_outputs_and_contract_invalidation(tmp_path):
     assert not tasks.finish(key, token, error='late')
     with sqlite3.connect(path) as db:
         assert db.execute('SELECT state FROM knowledge_attempts WHERE token=?',(token,)).fetchone()[0] == 'succeeded'
+
+
+def test_renewal_cannot_revive_expired_owner(tmp_path, monkeypatch):
+    from backend.knowledge import tasks as module
+    tasks = Tasks(tmp_path/'k.db')
+    key = ('m','i','extract','v')
+    _, token = tasks.claim(key, 10, now=100)
+    monkeypatch.setattr(module.time, 'time', lambda: 105)
+    assert tasks.renew(key, token, 10)
+    assert tasks.claim(key, 10, now=111)[0] == 'skipped'
+    monkeypatch.setattr(module.time, 'time', lambda: 116)
+    assert not tasks.renew(key, token, 10)
+    _, new = tasks.claim(key, 10)
+    assert not tasks.renew(key, token, 10)
+    assert tasks.finish(key, new, result={'new': True})
