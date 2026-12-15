@@ -46,7 +46,7 @@ def update_attributes(state, update, call_id: str, before: dict) -> dict:
         'interview.tool_call_id': call_id,
         'interview.previous_main_question_id': old.get('id', ''),
         'interview.main_question_id': current.get('id', ''),
-        'interview.message_id': state.messages[-1]['id'] if update.status != 'maintain_state' else '',
+        'interview.message_id': state.messages[-1]['id'] if update.status in {'main_question', 'follow_up', 'end'} else '',
         'interview.target_main_question_id': target_id or '',
         'interview.pending.before_count': len(old_pending),
         'interview.pending.current_count': len(current.get('pending_points', [])),
@@ -82,7 +82,7 @@ def record_update_applied(attributes: dict, request_id: str) -> None:
 def record_update_discarded(session_id: str, request_id: str, reply, reason: str) -> None:
     if reply is None:
         return
-    update, call_id = reply
+    update, call_id = reply.arguments, reply.id
     with span('interview.update_discarded', 'TOOL', {
         'session.id': session_id, 'interview.request_id': request_id,
         'interview.action': update.status, 'interview.tool_call_id': call_id,

@@ -328,3 +328,37 @@ def test_late_state_edit_cannot_publish_after_user_ends(interview_db, spans, mon
                     if s.attributes.get('interview.request_id') == 'answer-1']
     assert any(s.name == 'interview.update_discarded' for s in observations)
     assert not any(s.name == 'interview.update_applied' for s in observations)
+
+
+def test_registered_tool_runs_and_continues_without_loop_changes(interview_db, monkeypatch):
+    from typing import ClassVar
+    from pydantic import TypeAdapter
+    from backend.interview import updates
+    from backend.llm.tools import ToolRegistry
+
+    sid, token = start()
+
+    class CountQuestions(updates.StrictModel):
+        status: ClassVar[str] = 'count_questions'
+
+    def count(args, state, make_message):
+        return {'count': len(state.examination['questions'])}
+
+    tool = updates.InterviewTool('count_questions', '问题数', TypeAdapter(CountQuestions), count)
+    monkeypatch.setattr(updates, 'TOOLS', ToolRegistry(*updates.TOOLS, tool))
+    seen = []
+
+    def model(config, request):
+        seen.append(request)
+        assert request.parameters['tools'][-1] == tool.definition()
+        if len(seen) == 1:
+            response = reply('unused')
+            response.message['tool_calls'][0]['function'] = {'name': tool.name, 'arguments': '{}'}
+            return response
+        assert json.loads(request.messages[-1]['content']) == {'count': 1}
+        return tool_reply('follow_up', {'question': '如何验证？'})
+
+    monkeypatch.setattr(interviews, 'complete', model)
+    submit(sid, token)
+    assert len(seen) == 2
+    assert interviews.store.read(sid).messages[-1]['content'] == '如何验证？'

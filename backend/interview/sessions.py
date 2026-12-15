@@ -20,7 +20,6 @@ from backend.db import SessionLocal
 from backend.interview.context import FullHistoryContextBuilder
 from backend.interview.plans import process_plan, reserve_plan, source_snapshot, validate_plan
 from backend.interview.reviews import dispatch_reviews, frozen_review, public_review, retry_review
-from backend.interview.updates import apply_update
 from backend.interview.tool_loop import ReplyOutputError, run_tools
 from backend.interview.state import ActiveInterview, InterviewStateStore, MemoryInterviewStateStore
 from backend.llm.transport import ChatRequest, LLMError, complete
@@ -169,9 +168,9 @@ def prepare_interview(session_id: str) -> None:
 
 def commit_reply(state, reply):
     """应用工具操作并把结果追加到协议历史，返回追踪属性。"""
-    update, call_id = reply
+    update, call_id = reply.arguments, reply.id
     before = state.examination
-    result = apply_update(state, update, message)
+    result = reply.execute(state, message)
     state.protocol.append({'role': 'tool', 'tool_call_id': call_id,
                            'content': json.dumps(result, ensure_ascii=False)})
     return update_attributes(state, update, call_id, before)
@@ -367,8 +366,8 @@ def generate_turn(session_id: str, request_id: str) -> None:
             current.error = None
             store.write(current)
             record_update_applied(applied, request_id)
-            if reply[0].status == 'end':
-                finish_reason = 'user_ended' if reply[0].extra.reason == 'user_requested' else 'completed'
+            if reply.arguments.status == 'end':
+                finish_reason = 'user_ended' if reply.arguments.extra.reason == 'user_requested' else 'completed'
                 current.phase, current.ending_reason = 'ending', finish_reason
                 store.write(current)
     if finish_reason:

@@ -8,7 +8,8 @@ from pydantic import ValidationError
 
 from backend.interview.context import MAX_CONTEXT_CHARS
 from backend.interview.telemetry import context_attributes, record_update_discarded
-from backend.interview.updates import SCHEMAS, Operation, apply_update
+from backend.interview import updates
+from backend.llm.tools import ToolCall
 from backend.interview.state import ActiveInterview
 from backend.llm.transport import ChatRequest, LLMConfig
 from backend.llm.diagnostics import record_failure
@@ -26,7 +27,7 @@ class ReplyOutputError(ValueError):
 
 def run_tools(request: ChatRequest, state: ActiveInterview, request_id: str, *, config: LLMConfig,
               complete: Callable, current: Callable, publish: Callable, make_message: Callable,
-              now: Callable, log_failure: Callable) -> tuple[Operation, str]:
+              now: Callable, log_failure: Callable) -> ToolCall:
     """处理工具调用及纠错，返回待提交的推进操作和对应的工具调用 ID。"""
     known = {p.get('_request_id') for p in state.protocol}
     for item in state.messages:
@@ -47,22 +48,17 @@ def run_tools(request: ChatRequest, state: ActiveInterview, request_id: str, *, 
         calls = assistant.get('tool_calls') or []
         try:
             if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
-                raise ValueError('Return exactly one maintain_state or advance tool call; no separate visible reply.')
-            call = calls[0]
-            if not isinstance(call.get('id'), str) or not call['id']:
-                raise ValueError('tool call requires a nonempty id')
-            if call['id'] in {p.get('tool_call_id') for p in state.protocol}:
+                raise ValueError('Return exactly one registered tool call; no separate visible reply.')
+            call = updates.TOOLS.bind(calls[0])
+            if call.id in {p.get('tool_call_id') for p in state.protocol}:
                 raise ValueError('tool call id already used; submit a fresh call id')
-            function = call.get('function') or {}
-            if function.get('name') not in SCHEMAS:
-                raise ValueError('unknown tool; use maintain_state or advance')
-            operation = SCHEMAS[function['name']].validate_python(json.loads(function['arguments']))
+            operation = call.arguments
             if request_id == 'opening' and operation.status != 'main_question':
                 raise ValueError('opening requires advance(main_question)')
             if operation.status == 'end' and operation.extra.reason == 'agent_decided':
                 if not state.started_at or (now() - state.started_at).total_seconds() < 1800:
                     raise ValueError('agent_decided end requires 30 elapsed minutes; user_requested is immediate')
-            apply_update(copy.deepcopy(state), operation, make_message)
+            call.execute(copy.deepcopy(state), make_message)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             with span('interview.update_rejected', 'TOOL', {
                 'session.id': state.id, 'interview.request_id': request_id,
@@ -98,19 +94,18 @@ def run_tools(request: ChatRequest, state: ActiveInterview, request_id: str, *, 
             continue
         with span('interview.update_validated', 'TOOL', {
             'session.id': state.id, 'interview.request_id': request_id,
-            'interview.action': operation.status, 'interview.tool_call_id': call['id'],
+            'interview.action': operation.status, 'interview.tool_call_id': call.id,
             'interview.attempt': operations + corrections + 1,
             'interview.applied': False,
         }):
             pass
         state.protocol.append({**assistant, '_turn_request_id': request_id})
-        reply = operation, call['id']
-        if operation.status != 'maintain_state':
-            return reply
+        if call.tool.ends_turn:
+            return call
         try:
-            publish(reply)
+            publish(call)
         except ReplyOutputError:
-            record_update_discarded(state.id, request_id, reply, 'turn_stopped_or_replaced')
+            record_update_discarded(state.id, request_id, call, 'turn_stopped_or_replaced')
             raise
         feedback = state.protocol[-1]
         operations += 1
