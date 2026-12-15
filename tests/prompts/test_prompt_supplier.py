@@ -195,7 +195,7 @@ def test_schema_v7_upgrade_preserves_existing_content_and_is_repeatable(tmp_path
     with Session(engine) as db:
         assert db.get(ResumeVersion, 1).content == 'existing resume'
     with engine.connect() as connection:
-        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 11
+        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 12
         assert connection.exec_driver_sql('SELECT text FROM questions').scalar_one() == 'existing question'
         for table in tables:
             assert 'prompt_snapshots' in {c[1] for c in connection.exec_driver_sql(f'PRAGMA table_info({table})')}

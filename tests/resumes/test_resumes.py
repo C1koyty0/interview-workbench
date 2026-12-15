@@ -223,7 +223,7 @@ def test_schema_v4_adds_resume_table_and_preserves_existing_records(tmp_path, mo
     database.init_db()
     database.init_db()
     with engine.connect() as connection:
-        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 11
+        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 12
         assert connection.exec_driver_sql('SELECT value FROM old_data').scalar_one() == 'keep me'
         assert connection.exec_driver_sql('SELECT count(*) FROM resume_versions').scalar_one() == 0
     engine.dispose()

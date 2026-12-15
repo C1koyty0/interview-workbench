@@ -5,6 +5,11 @@ import json
 
 
 WORKFLOW = 'main-question-v1'
+PROFILE_INSTRUCTION = (
+    '返回 JSON 可另含 strengths（本题明确表现出的强项）和 weaknesses（本题有明确证据的薄弱项）'
+    '两个数组。每项与 evidence 同结构，包含 summary 和 source_message_ids，必须引用候选人回答。'
+    '无明确证据时留空，不从待确认、未作答、拒绝披露或已澄清事项本身推断强弱。'
+)
 
 
 def group_questions(messages: list[dict], examination: dict) -> list[dict]:
@@ -63,7 +68,10 @@ def validate_local(value: dict, data: dict, group: dict) -> dict:
     # Facts must be traceable to candidate statements, including later cross-group clarifications.
     sources = {m['id'] for m in data['messages'] if m['role'] == 'user'}
     result = {'main_question_id': group['main_question_id'], 'review': review.strip()}
-    for field in ('evidence', 'resolved_points', 'pending_points'):
+    fields = ['evidence', 'resolved_points', 'pending_points']
+    if data.get('profile_instruction'):
+        fields.extend(key for key in ('strengths', 'weaknesses') if key in value)
+    for field in fields:
         rows = value.get(field)
         if not isinstance(rows, list) or (field == 'evidence' and not rows):
             raise ValidationFeedback(field + ' 必须是数组，evidence 至少一项；只引用实际候选人回答')

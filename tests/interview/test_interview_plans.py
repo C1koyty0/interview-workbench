@@ -384,7 +384,7 @@ def test_schema_v5_upgrade_preserves_resume_and_existing_records(tmp_path, monke
     database.init_db()
     database.init_db()
     with engine.connect() as connection:
-        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 11
+        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 12
         assert connection.exec_driver_sql('SELECT value FROM old_data').scalar_one() == 'keep me'
         assert connection.exec_driver_sql('SELECT content FROM resume_versions').scalar_one() == CONTENT
         assert connection.exec_driver_sql('SELECT count(*) FROM interview_plans').scalar_one() == 0
@@ -661,7 +661,7 @@ def test_v9_upgrade_preserves_existing_plan_and_adds_step_state(tmp_path, monkey
     database.init_db()
     database.init_db()
     with engine.connect() as connection:
-        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 11
+        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 12
         row = connection.exec_driver_sql('SELECT plan, steps FROM interview_plans').one()
         assert json.loads(row[0]) == {'preserved': True} and row[1] is None
     engine.dispose()

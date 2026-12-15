@@ -296,7 +296,7 @@ def test_schema_v6_upgrade_preserves_plans(interview_db, monkeypatch):
     database.init_db()
     database.init_db()
     with engine.connect() as connection:
-        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 11
+        assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == 12
         assert connection.exec_driver_sql('SELECT count(*) FROM interview_plans').scalar_one() == 1
         assert connection.exec_driver_sql('SELECT count(*) FROM interview_sessions').scalar_one() == 0
 
