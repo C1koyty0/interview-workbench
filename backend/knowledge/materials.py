@@ -1,4 +1,4 @@
-"""组合材料查询与人工归并，为命令行提供目录导入入口。"""
+"""Query materials, apply curated topic mappings, and import PDF directories."""
 
 
 import json
@@ -23,7 +23,7 @@ def read(ids: list[str]) -> list[dict]:
 
 
 def raw_library() -> list[dict]:
-    """按人工核对的来源归并，未整理条目保留原引用，不用同名猜测等价关系。"""
+    """Merge only explicitly linked sources. Matching titles do not establish equivalence."""
     path = settings.knowledge_db
     if path is None:
         return []

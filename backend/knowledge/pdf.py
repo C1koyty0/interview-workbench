@@ -1,4 +1,4 @@
-"""从带来源名称的 PDF 流提取材料，保留书签与原始页码。"""
+"""Extract materials from named PDF streams, preserving bookmarks and source page numbers."""
 
 import logging
 import re
@@ -92,14 +92,14 @@ def _points(source: str, texts: list[str], outline: list[tuple[int, str, int]]) 
 
 
 def parse_pdf(filename: str, stream: BinaryIO) -> list[Material]:
-    """读取可定位的二进制流，流的关闭由调用方负责。"""
+    """Read a seekable binary stream. The caller owns and closes it."""
     reader = PdfReader(stream)
     pages = [page.extract_text() for page in reader.pages]
     return list(_points(Path(filename).name, pages, list(_outline(reader, reader.outline))))
 
 
 def import_pdfs(sources: Iterable[tuple[str, BinaryIO]], replace_all: Callable[[list[Material]], None]) -> int:
-    """整批解析通过后仅交付一次。调用方提供完整材料集和原子替换操作。"""
+    """Call the supplied atomic replacement once, after the entire batch parses successfully."""
     rows = []
     for filename, stream in sources:
         points = parse_pdf(filename, stream)

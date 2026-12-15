@@ -30,6 +30,7 @@ class Tasks:
     def claim(self, key: tuple[str, str, str, str], lease: float, now: float | None = None):
         with self.connection() as db, db:
             db.execute('BEGIN IMMEDIATE')
+            # Lock contention can outlast a lease. Check the clock only after acquiring the write lock.
             now = time.time() if now is None else now
             row = db.execute('SELECT state,expires,result FROM knowledge_tasks WHERE material=? AND input_hash=? AND stage=? AND contract=?', key).fetchone()
             if row and row[0] == 'succeeded':
@@ -48,6 +49,7 @@ class Tasks:
         state = 'failed' if error else 'succeeded'
         with self.connection() as db, db:
             db.execute('BEGIN IMMEDIATE')
+            # Lock contention can outlast a lease. Check the clock only after acquiring the write lock.
             now = time.time() if now is None else now
             updated = db.execute("""UPDATE knowledge_tasks SET state=?,result=? WHERE material=? AND input_hash=?
                 AND stage=? AND contract=? AND token=? AND state='running' AND expires>?""",
