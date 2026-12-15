@@ -1,6 +1,7 @@
 """验证模型请求、响应解析和异常处理。"""
 
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 
@@ -8,15 +9,12 @@ import httpx
 import pytest
 
 from backend.llm import transport as llm, structured_output as structured_output
-
-
-HTTP_CLIENT = httpx.Client
+from tests.llm.mock_http import mock_http
 
 
 def mock_transport(monkeypatch, replies):
     requests, sleeps = [], []
     replies = iter(replies)
-    original_client = HTTP_CLIENT
 
     def handle(request):
         requests.append(request)
@@ -25,9 +23,8 @@ def mock_transport(monkeypatch, replies):
             raise reply
         return reply
 
-    transport = httpx.MockTransport(handle)
-    monkeypatch.setattr(llm.httpx, "Client", lambda **kw: original_client(transport=transport, **kw))
-    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    mock_http(monkeypatch, handle)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
     return requests, sleeps
 
 
@@ -61,7 +58,7 @@ def test_transport_preserves_multimodal_history_and_metadata(monkeypatch):
 
 @pytest.mark.parametrize("status,category,retried", [
     (400, "request", False), (401, "authentication", False), (403, "authentication", False),
-    (429, "rate_limit", True), (500, "server", True), (502, "server", True), (501, "server", False),
+    (429, "rate_limit", True), (500, "server", True), (502, "server", True), (501, "server", True), (409, "request", True),
 ])
 def test_http_errors_have_bounded_retries_and_safe_diagnostics(monkeypatch, status, category, retried):
     requests, sleeps = mock_transport(monkeypatch, [httpx.Response(status, text="private-test-key private resume")] * 3)
@@ -82,22 +79,33 @@ def test_transient_transport_failure_can_retry(monkeypatch, exception, category)
     requests, sleeps = mock_transport(monkeypatch, [exception, response()])
     assert llm.complete(config(network_retries=1), llm.ChatRequest([])).content == "raw model output"
     assert len(requests) == 2
-    assert sleeps == [0.5]
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= 0.5
     mock_transport(monkeypatch, [exception])
     with pytest.raises(llm.LLMError, match=category):
         llm.complete(config(), llm.ChatRequest([]))
 
 
-@pytest.mark.parametrize("retry_after,expected", [("2", 2), ("99999", 5), ("-2", 0)])
-def test_retry_after_is_bounded(monkeypatch, retry_after, expected):
-    _, sleeps = mock_transport(monkeypatch, [httpx.Response(429, headers={"Retry-After": retry_after}), response()])
+@pytest.mark.parametrize("headers,expected", [
+    ({"Retry-After": "2"}, 2), ({"Retry-After": "30"}, 5), ({"retry-after-ms": "250"}, 0.25),
+])
+def test_sdk_backoff_respects_limit(monkeypatch, headers, expected):
+    _, sleeps = mock_transport(monkeypatch, [httpx.Response(429, headers=headers), response()])
     llm.complete(config(network_retries=1), llm.ChatRequest([]))
     assert sleeps == [expected]
 
 
-def test_retry_after_accepts_http_date():
+def test_sdk_honors_no_retry(monkeypatch):
+    requests, sleeps = mock_transport(monkeypatch, [httpx.Response(503, headers={"x-should-retry": "false"})])
+    with pytest.raises(llm.LLMError, match="server"):
+        llm.complete(config(network_retries=2), llm.ChatRequest([]))
+    assert len(requests) == 1 and not sleeps
+
+
+def test_retry_after_accepts_http_date(monkeypatch):
     date = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=3))
-    assert 1 <= llm._retry_delay(httpx.Response(429, headers={"Retry-After": date}), 0, 5) <= 3
+    _, sleeps = mock_transport(monkeypatch, [httpx.Response(429, headers={"Retry-After": date}), response()])
+    llm.complete(config(network_retries=1), llm.ChatRequest([]))
+    assert 1 <= sleeps[0] <= 3
 
 
 @pytest.mark.parametrize("payload", [[], {"choices": "invalid"}, {"choices": [None]},
@@ -135,13 +143,39 @@ def test_network_and_json_repair_have_separate_budgets(monkeypatch):
 
 
 def test_invalid_endpoint_is_not_retried_or_exposed(monkeypatch):
-    requests, sleeps = mock_transport(monkeypatch, [httpx.UnsupportedProtocol("private endpoint")])
+    requests, sleeps = mock_transport(monkeypatch, [])
     with pytest.raises(llm.LLMError, match="request") as error:
-        llm.complete(config(network_retries=2), llm.ChatRequest([]))
+        llm.complete(llm.LLMConfig("ftp://private.example", "key", network_retries=2), llm.ChatRequest([]))
     assert "private" not in str(error.value)
-    assert len(requests) == 1
-    assert sleeps == []
+    assert not requests and not sleeps
 
 
-def test_retry_after_invalid_value_uses_backoff():
-    assert llm._retry_delay(httpx.Response(429, headers={"Retry-After": "nan"}), 1, 5) == 1
+def test_provider_headers_are_isolated(monkeypatch):
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer other\nX-Private: other")
+    monkeypatch.setenv("OPENAI_ORG_ID", "other")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "other")
+    requests, _ = mock_transport(monkeypatch, [response()])
+    llm.complete(config(), llm.ChatRequest([]))
+    headers = requests[0].headers
+    assert headers["Authorization"] == "Bearer private-test-key"
+    assert not {"openai-organization", "openai-project", "x-private"} & set(headers)
+
+
+def test_provider_extensions_stay_in_body_and_response(monkeypatch):
+    message = {"role": "assistant", "content": None, "reasoning_content": "trace", "tool_calls": []}
+    usage = {"prompt_cache_hit_tokens": 8}
+    reply = httpx.Response(200, json={"choices": [{"message": message}], "usage": usage})
+    requests, _ = mock_transport(monkeypatch, [reply])
+    params = {"thinking": {"type": "enabled"}, "timeout": 9}
+    result = llm.complete(config(timeout=12), llm.ChatRequest([], params))
+    assert json.loads(requests[0].content) == {"model": "test-model", "messages": [], **params}
+    assert requests[0].extensions["timeout"]["read"] == 12
+    assert result.message == message
+    assert result.usage == usage
+
+
+def test_invalid_port_is_safe_before_sdk_initialization():
+    invalid = llm.LLMConfig("https://private.example:invalid", "private-key", "model")
+    with pytest.raises(llm.LLMError, match="request") as error:
+        llm.complete(invalid, llm.ChatRequest([]))
+    assert "private" not in str(error.value)

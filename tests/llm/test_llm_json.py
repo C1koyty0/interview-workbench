@@ -5,21 +5,20 @@ import json
 import httpx
 import pytest
 
-from backend.llm import transport as communication, structured_output as structured_output
+from backend.llm import structured_output
+from tests.llm.mock_http import mock_http
 
 
 def mock_completions(monkeypatch, responses):
     requests = []
     replies = iter(responses)
-    original_client = httpx.Client
 
     def handle(request):
         requests.append(json.loads(request.content))
         return httpx.Response(200, json=next(replies))
 
-    transport = httpx.MockTransport(handle)
     monkeypatch.setattr(structured_output.settings, "openai_api_key", "test-only")
-    monkeypatch.setattr(communication.httpx, "Client", lambda **kwargs: original_client(transport=transport, **kwargs))
+    mock_http(monkeypatch, handle)
     return requests
 
 

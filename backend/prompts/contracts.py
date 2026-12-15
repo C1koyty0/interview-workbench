@@ -1,11 +1,12 @@
 """定义提示词快照和供应方接口。使用快照的 render(values) 渲染消息。"""
 
-import hashlib
-import json
 import re
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from backend.digests import json_digest
+
 
 TOKEN = re.compile(r'{{\s*([a-zA-Z_][a-zA-Z_0-9]*)\s*}}')
 
@@ -50,7 +51,7 @@ class PromptSnapshot(BaseModel):
         if names != set(self.variables) or len(self.variables) != len(set(self.variables)):
             raise ValueError('template_variable_contract')
         payload = {'messages': [m.model_dump() for m in self.messages], 'variables': sorted(self.variables)}
-        digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        digest = json_digest(payload)
         if self.content_hash and self.content_hash != digest:
             raise ValueError('template_hash')
         object.__setattr__(self, 'content_hash', digest)

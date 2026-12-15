@@ -55,7 +55,7 @@ class FullHistoryContextBuilder:
         messages += [{k: v for k, v in item.items() if not k.startswith('_')} for item in history]
         if len(json.dumps(messages, ensure_ascii=False)) > MAX_CONTEXT_CHARS:
             raise ValueError("context_budget")
-        return ChatRequest(messages, {"max_tokens": OUTPUT_TOKENS, "tools": TOOLS,
+        return ChatRequest(messages, {"max_tokens": OUTPUT_TOKENS, "tools": TOOLS.definitions(),
                                       "tool_choice": "auto"}, (prompt.reference(),))
 
 

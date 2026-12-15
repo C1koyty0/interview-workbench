@@ -1,7 +1,6 @@
 """管理内部面试计划。先调用 reserve_plan，根据调度标志决定是否后台执行 process_plan。"""
 
 import copy
-import hashlib
 import json
 import logging
 import time
@@ -15,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from backend.digests import json_digest
 from backend.prompts.loader import load_prompt, published
 from backend.prompts.contracts import PromptError, PromptSnapshot
 from backend.tracing import traced, span, current_trace_ids, mark_failure
@@ -61,7 +61,7 @@ class PlanContent(BaseModel):
 
 
 def digest(value: dict) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return json_digest(value, compact=True)
 
 
 def source_snapshot(resume: ResumeVersion) -> tuple[dict, str]:

@@ -1,14 +1,14 @@
 """发送兼容 OpenAI 的对话请求。调用 complete(config, request) 获取 ChatResponse。"""
 
-import hashlib
 import math
-import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
+from httpx import Client as HTTPClient
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
+
+from backend.digests import text_digest
 
 
 @dataclass(frozen=True)
@@ -57,22 +57,6 @@ class LLMError(RuntimeError):
         super().__init__(f"模型通信失败：{category}{suffix}")
 
 
-def _retry_delay(response: httpx.Response | None, attempt: int, maximum: float) -> float:
-    if response is not None:
-        value = response.headers.get("Retry-After")
-        if value:
-            try:
-                seconds = float(value)
-            except ValueError:
-                try:
-                    seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-                except (TypeError, ValueError, OverflowError):
-                    seconds = 0
-            if math.isfinite(seconds):
-                return min(max(seconds, 0), maximum)
-    return min(0.5 * 2 ** attempt, maximum)
-
-
 def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
     """按传入配置发送请求并处理重试，业务层负责校验回答内容。"""
     from backend.llm.diagnostics import record_failure
@@ -83,7 +67,7 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
         current.set_attribute('input.value', safe_json(request.messages, config.api_key))
         current.set_attribute('llm.invocation_parameters', safe_json(request.parameters, config.api_key))
         prompt = safe_json([m for m in request.messages if m.get('role') == 'system'], config.api_key)
-        current.set_attribute('llm.prompt_content.hash', hashlib.sha256(prompt.encode()).hexdigest())
+        current.set_attribute('llm.prompt_content.hash', text_digest(prompt))
         if request.prompt_refs:
             current.set_attribute('prompt.references', safe_json(request.prompt_refs, config.api_key))
             primary = request.prompt_refs[0]
@@ -113,59 +97,69 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
         return response
 
 
+class _ChatClient(OpenAI):
+    def __init__(self, config: LLMConfig, endpoint: httpx.URL):
+        self._delay_limit = config.max_retry_delay
+        super().__init__(api_key=config.api_key, base_url=endpoint, timeout=config.timeout,
+                         max_retries=config.network_retries, http_client=HTTPClient(timeout=config.timeout))
+
+    @property
+    def default_headers(self) -> dict[str, str]:
+        # 兼容服务可以指向第三方。只发送本次配置的认证信息，隔离 SDK 的全局环境请求头。
+        return {"Accept": "application/json", "Content-Type": "application/json", **self.auth_headers}
+
+    def _calculate_retry_timeout(self, remaining_retries, options, response_headers=None) -> float:
+        # SDK 没有公开的单次退避上限配置。仅限制最终延迟，重试判断和退避算法交给 SDK。
+        delay = super()._calculate_retry_timeout(remaining_retries, options, response_headers)
+        return min(delay, self._delay_limit)
+
+
 def _complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
     if not config.api_key:
         raise LLMError("authentication")
     if {"model", "messages", "stream"} & request.parameters.keys():
         raise ValueError("model, messages and stream cannot be overridden in parameters")
-    payload = {"model": config.model, "messages": request.messages, **request.parameters}
-    url = config.endpoint.rstrip("/") + "/chat/completions"
-    with httpx.Client(timeout=config.timeout) as client:
-        for attempt in range(config.network_retries + 1):
-            response = None
-            try:
-                response = client.post(url, json=payload, headers={"Authorization": "Bearer " + config.api_key})
-            except (httpx.InvalidURL, httpx.UnsupportedProtocol):
-                raise LLMError("request") from None
-            except httpx.TimeoutException:
-                error = LLMError("timeout")
-            except httpx.TransportError:
-                error = LLMError("network")
-            except httpx.HTTPError:
-                raise LLMError("protocol") from None
-            else:
-                status = response.status_code
-                if response.is_success:
-                    try:
-                        return _decode_response(response)
-                    except LLMError as exc:
-                        _record_transport_response(config, request, response, exc, attempt)
-                        raise
-                category = (
-                    "authentication" if status in {401, 403} else
-                    "rate_limit" if status == 429 else
-                    "server" if status >= 500 else "request"
-                )
-                error = LLMError(category, status)
-                _record_transport_response(config, request, response, error, attempt)
-                if status not in {408, 429, 500, 502, 503, 504}:
-                    raise error
-            if response is None:
-                from backend.llm.diagnostics import record_failure
-                record_failure(stage='transport.attempt', request=request, error=error, model=config.model,
-                               secrets=(config.api_key,), context={'network_attempt': attempt + 1})
-            if attempt == config.network_retries:
-                raise error from None
-            time.sleep(_retry_delay(response, attempt, config.max_retry_delay))
-    raise AssertionError("unreachable")
+    try:
+        endpoint = httpx.URL(config.endpoint)
+    except httpx.InvalidURL:
+        raise LLMError("request") from None
+    if endpoint.scheme not in {"http", "https"} or not endpoint.host:
+        raise LLMError("request")
+
+    with _ChatClient(config, endpoint) as client:
+        # 仅显式支持的生成参数交给 SDK；供应商扩展不能覆盖客户端的 timeout 等控制项。
+        extensions = request.parameters.copy()
+        standard = {key: extensions.pop(key) for key in (
+            "tools", "tool_choice", "temperature", "max_tokens", "response_format",
+        ) if key in extensions}
+        try:
+            raw = client.chat.completions.with_raw_response.create(
+                model=config.model, messages=request.messages, extra_body=extensions, **standard,
+            )
+        except APITimeoutError:
+            raise LLMError("timeout") from None
+        except APIConnectionError:
+            raise LLMError("network") from None
+        except APIStatusError as exc:
+            status = exc.status_code
+            category = ("authentication" if status in {401, 403} else
+                        "rate_limit" if status == 429 else "server" if status >= 500 else "request")
+            error = LLMError(category, status)
+            _record_transport_response(config, request, exc.response, error)
+            raise error from None
+        try:
+            return _decode_response(raw.http_response)
+        except LLMError as exc:
+            _record_transport_response(config, request, raw.http_response, exc)
+            raise
 
 
-def _record_transport_response(config, request, response, error, attempt):
+def _record_transport_response(config, request, response, error):
     from backend.llm.diagnostics import record_failure
 
     record_failure(stage='transport.response', request=request, error=error, model=config.model,
                    secrets=(config.api_key,), raw_response=response.text,
-                   context={'network_attempt': attempt + 1})
+                   context={'network_attempt': 1 + int(response.request.headers.get('x-stainless-retry-count', 0))})
 
 
 def _decode_response(response: httpx.Response) -> ChatResponse:

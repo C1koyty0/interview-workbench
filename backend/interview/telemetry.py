@@ -1,8 +1,8 @@
 """记录面试请求和状态变更的追踪信息，只使用程序可观测的数据。"""
 
-import hashlib
 import json
 
+from backend.digests import json_digest
 from backend.tracing import span
 
 
@@ -46,7 +46,7 @@ def update_attributes(state, update, call_id: str, before: dict) -> dict:
         'interview.tool_call_id': call_id,
         'interview.previous_main_question_id': old.get('id', ''),
         'interview.main_question_id': current.get('id', ''),
-        'interview.message_id': state.messages[-1]['id'] if update.status != 'maintain_state' else '',
+        'interview.message_id': state.messages[-1]['id'] if update.status in {'main_question', 'follow_up', 'end'} else '',
         'interview.target_main_question_id': target_id or '',
         'interview.pending.before_count': len(old_pending),
         'interview.pending.current_count': len(current.get('pending_points', [])),
@@ -54,8 +54,8 @@ def update_attributes(state, update, call_id: str, before: dict) -> dict:
         'interview.pending.previous_removed_count': len(old_pending - new_pending),
         'interview.assessment.submitted': update.status == 'maintain_state' and
                                           'assessment' in update.patch.model_fields_set,
-        'interview.state.before_hash': _state_hash(before),
-        'interview.state.after_hash': _state_hash(state.examination),
+        'interview.state.before_hash': json_digest(before),
+        'interview.state.after_hash': json_digest(state.examination),
     }
     if assessment:
         attrs['interview.assessment.main_question_id'] = target_id or ''
@@ -67,10 +67,6 @@ def update_attributes(state, update, call_id: str, before: dict) -> dict:
     if update.status == 'end':
         attrs['interview.end_reason'] = update.extra.reason
     return attrs
-
-
-def _state_hash(value: dict) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def record_update_applied(attributes: dict, request_id: str) -> None:
@@ -86,7 +82,7 @@ def record_update_applied(attributes: dict, request_id: str) -> None:
 def record_update_discarded(session_id: str, request_id: str, reply, reason: str) -> None:
     if reply is None:
         return
-    update, call_id = reply
+    update, call_id = reply.arguments, reply.id
     with span('interview.update_discarded', 'TOOL', {
         'session.id': session_id, 'interview.request_id': request_id,
         'interview.action': update.status, 'interview.tool_call_id': call_id,
