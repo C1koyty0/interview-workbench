@@ -1,4 +1,4 @@
-"""为选材配置冻结输入、可用工具、终止条件与预算。"""
+"""Configure frozen inputs, available tools, stopping conditions, and budgets for selection."""
 
 from collections import Counter
 from copy import deepcopy

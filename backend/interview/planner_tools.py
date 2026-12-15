@@ -1,4 +1,4 @@
-"""选材工具只操作本次选择的材料和已读集合。"""
+"""Limit tools to the material snapshot and read history of this selection."""
 
 from collections import Counter
 from dataclasses import dataclass, field
@@ -77,6 +77,7 @@ def _submit(action: Submit, materials: Materials) -> dict:
     for label, ids in [('重复的知识编号', duplicate), ('未读取的知识编号', unread), ('无效的知识编号', invalid)]:
         if ids:
             errors.append(label + '：' + '、'.join(ids))
+    # Report all categories in one round so a retry can fix every reference at once.
     if errors:
         raise ValueError('；'.join(errors))
     return {'guidance': action.guidance, 'knowledge': [materials.records[r] for r in refs]}

@@ -1,4 +1,4 @@
-"""每轮执行一个工具，以指定工具结束。调用方提供工具、状态与预算。"""
+"""Run one tool per round with caller-supplied state, limits, and a terminal tool."""
 
 import json
 from collections.abc import Callable
@@ -22,7 +22,7 @@ def compact_json(value: object) -> str:
 def run_tool_loop(config: LLMConfig, messages: list[dict], *, tools: ToolRegistry, terminal: Tool,
                   state: object, max_calls: int, max_context_chars: int, error_prefix: str,
                   complete: Callable[[LLMConfig, ChatRequest], ChatResponse]) -> tuple[dict, dict]:
-    """最后一轮只允许终止工具，绑定和执行使用同一套权限。"""
+    """Use the same registry for declarations and binding, allowing only the terminal tool on the last round."""
     if not any(tool is terminal for tool in tools):
         raise ValueError('terminal tool must be registered')
     terminal_only = ToolRegistry(terminal)
@@ -54,7 +54,7 @@ def run_tool_loop(config: LLMConfig, messages: list[dict], *, tools: ToolRegistr
                 seen.add(raw_id)
             call = registry.bind(calls[0])
         except ValueError as exc:
-            # 绑定失败时不把非标准的工具消息写回供应商协议历史。
+            # Send validation feedback without replaying malformed tool calls to the provider.
             if isinstance(exc, ValidationError):
                 errors = exc.errors(include_input=False, include_url=False)[:3]
                 detail = '请修正工具参数 ' + ', '.join(f"{e['loc']} {e['type']}" for e in errors)
