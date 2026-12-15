@@ -1,0 +1,73 @@
+"""SQLite leases; request work always happens outside the write transaction."""
+from backend.digests import json_digest
+import json
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+from contextlib import closing
+
+
+def digest(value: object) -> str:
+    return json_digest(value, compact=True)
+
+
+class Tasks:
+    def __init__(self, path: str | Path):
+        self.path = path
+        with self.connection() as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS knowledge_tasks(
+                material TEXT, input_hash TEXT, stage TEXT, contract TEXT,
+                state TEXT NOT NULL, token TEXT, expires REAL, result TEXT,
+                PRIMARY KEY(material,input_hash,stage,contract))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS knowledge_attempts(
+                token TEXT PRIMARY KEY, material TEXT, input_hash TEXT, stage TEXT, contract TEXT,
+                started REAL, expires REAL, state TEXT, model TEXT, usage TEXT, error TEXT)""")
+
+    def connection(self):
+        return closing(sqlite3.connect(self.path, timeout=30))
+
+    def claim(self, key: tuple[str, str, str, str], lease: float, now: float | None = None):
+        with self.connection() as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            now = time.time() if now is None else now
+            row = db.execute('SELECT state,expires,result FROM knowledge_tasks WHERE material=? AND input_hash=? AND stage=? AND contract=?', key).fetchone()
+            if row and row[0] == 'succeeded':
+                return 'cached', json.loads(row[2])
+            if row and row[0] == 'running' and row[1] > now:
+                return 'skipped', None
+            db.execute("UPDATE knowledge_attempts SET state='expired' WHERE material=? AND input_hash=? AND stage=? AND contract=? AND state='running'", key)
+            token = secrets.token_hex(24)
+            db.execute("""INSERT INTO knowledge_tasks VALUES(?,?,?,?,'running',?,?,NULL)
+                ON CONFLICT(material,input_hash,stage,contract) DO UPDATE SET
+                state='running',token=excluded.token,expires=excluded.expires,result=NULL""", (*key, token, now+lease))
+            db.execute("INSERT INTO knowledge_attempts VALUES(?,?,?,?,?,?,?,'running',NULL,NULL,NULL)", (token, *key, now, now+lease))
+            return 'claimed', token
+
+    def finish(self, key: tuple[str, str, str, str], token: str, *, result: dict | None = None, model: str | None = None, usage: dict | None = None, error: str | None = None, now: float | None = None) -> bool:
+        state = 'failed' if error else 'succeeded'
+        with self.connection() as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            now = time.time() if now is None else now
+            updated = db.execute("""UPDATE knowledge_tasks SET state=?,result=? WHERE material=? AND input_hash=?
+                AND stage=? AND contract=? AND token=? AND state='running' AND expires>?""",
+                (state, json.dumps(result) if result is not None else None, *key, token, now)).rowcount
+            db.execute("UPDATE knowledge_attempts SET state=?,model=?,usage=?,error=? WHERE token=? AND material=? AND input_hash=? AND stage=? AND contract=? AND state='running'",
+                       (state if updated == 1 else 'discarded', model, json.dumps(usage) if usage else None, error, token, *key))
+            return updated == 1
+
+    def history(self, key: tuple[str, str, str, str]):
+        with self.connection() as db:
+            row = db.execute("SELECT result FROM knowledge_tasks WHERE material=? AND input_hash=? AND stage=? AND contract=? AND state='succeeded'", key).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def renew(self, key: tuple[str, str, str, str], token: str, lease: float) -> bool:
+        with self.connection() as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            now = time.time()
+            changed = db.execute("""UPDATE knowledge_tasks SET expires=? WHERE material=? AND input_hash=?
+                AND stage=? AND contract=? AND token=? AND state='running' AND expires>?""",
+                (now+lease, *key, token, now)).rowcount
+            if changed:
+                db.execute("UPDATE knowledge_attempts SET expires=? WHERE token=? AND state='running'", (now+lease, token))
+            return changed == 1
