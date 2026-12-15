@@ -10,16 +10,16 @@
 
 ## 解析、导入和存储的边界
 
-- `backend.knowledge_pdf.parse_pdf(filename, stream)` 从可定位的二进制流提取单份资料，返回带字段名的材料记录。调用方提供稳定的来源文件名并负责关闭流，解析器不访问数据库或读取应用配置。
+- `backend.knowledge.pdf.parse_pdf(filename, stream)` 从可定位的二进制流提取单份资料，返回带字段名的材料记录。调用方提供稳定的来源文件名并负责关闭流，解析器不访问数据库或读取应用配置。
 - `import_pdfs(sources, replace_all)` 接收一批文件名与流。全部解析成功后才调用一次写入函数。写入函数负责原子替换整批数据。只需预览或解析单个文件时，直接调用 `parse_pdf`，避免用单个文件覆盖已有库。
-- `backend.knowledge_store` 负责 SQLite 查询和事务，显式接收数据库路径。全量读取可见材料使用一次查询，人工归并由上层完成。替换存储时无需修改书签和页码处理。
+- `backend.knowledge.store` 负责 SQLite 查询和事务，显式接收数据库路径。全量读取可见材料使用一次查询，人工归并由上层完成。替换存储时无需修改书签和页码处理。
 - `backend.knowledge.build(directory, database)` 是当前目录导入入口，逐个打开文件并把完整批次交给 SQLite。命令行负责选择目录和目标库。未新增在线接口。
 
 例如，只解析一份来自内存的 PDF，或将完整批次交给内存存储，可分别调用以下入口。
 
 ```python
 from io import BytesIO
-from backend.knowledge_pdf import import_pdfs, parse_pdf
+from backend.knowledge.pdf import import_pdfs, parse_pdf
 
 with BytesIO(pdf_bytes) as stream:
     points = parse_pdf("example.pdf", stream)
