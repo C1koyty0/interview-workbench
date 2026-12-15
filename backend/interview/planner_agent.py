@@ -63,10 +63,11 @@ def _detail(ref: str, row: dict) -> dict:
     if ref.startswith('k'):
         return {key: value for key, value in row.items() if key != 'id'}
     # Each profile already projects its newest observation. Keep the history local.
-    detail = {key: row[key] for key in ('name', 'summary', 'ended_at') if key in row}
+    detail = {key: row[key] for key in ('name', 'summary', 'ended_at') if isinstance(row.get(key), str)}
     for key in ('evidence', 'resolved_points', 'pending_points', 'strengths', 'weaknesses'):
         if key in row:
-            detail[key] = [item['summary'] if isinstance(item, dict) else item for item in row[key]]
+            detail[key] = [text for item in row[key]
+                           if isinstance(text := item.get('summary') if isinstance(item, dict) else item, str)]
     return detail
 
 
