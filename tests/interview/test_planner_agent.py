@@ -142,3 +142,15 @@ def test_private_fields_are_removed_before_read_and_return(monkeypatch):
     assert 'PRIVATE' not in str(result)
     assert 'PRIVATE' not in requests[1].messages[-1]['content']
     assert rows[0]['history'] == 'PRIVATE'
+
+
+def test_nested_profile_objects_never_reach_model(monkeypatch):
+    profile = [{'name': 'skill', 'summary': 'summary',
+                'evidence': [{'summary': {'messages': 'SECRET'}}, ['SECRET'],
+                             {'summary': 'safe', 'source_message_ids': ['SECRET']}],
+                'strengths': ['safe'], 'ended_at': {'messages': 'SECRET'}}]
+    requests = simulate(monkeypatch, ('read_materials', {'refs': ['p1']}),
+                        ('submit_selection', {'knowledge_refs': [], 'guidance': 'done'}))
+    planner.select_materials(CONFIG, {}, [], profile)
+    assert 'SECRET' not in str(requests)
+    assert 'safe' in requests[1].messages[-1]['content']

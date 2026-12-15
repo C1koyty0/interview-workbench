@@ -1,17 +1,17 @@
-# Standalone Planner material selection
+# 独立 Planner 选材循环
 
-`backend.interview.planner_agent.select_materials(config, resume, knowledge, profile)` selects from caller-provided frozen inputs. It has no database, history, production plan, environment-switch or Interviewer integration. Callers must supply published knowledge and current valid profile summaries; this module does not establish publication eligibility.
+`backend.interview.planner_agent.select_materials(config, resume, knowledge, profile)` 仅使用调用方提供的冻结材料和有效档案摘要。模块不访问数据库、历史或生产计划。调用方负责保证知识已通过准入、档案为当前有效版本。
 
-Knowledge is copied through an explicit whitelist: `id`, `name`, `domain`, `summary`, `content`. Profile details retain only name, summary, ended_at and summary strings from evidence/resolved_points/pending_points/strengths/weaknesses. History and source-message identifiers are excluded. Knowledge and profile use separate temporary k/p references. Stable knowledge IDs are returned to the caller but hidden from model details.
+知识白名单为 `id`、`name`、`domain`、`summary`、`content`，复制后建立本次引用表。档案仅保留 name、summary、ended_at 字符串以及 evidence、resolved_points、pending_points、strengths、weaknesses 中的摘要字符串；嵌套对象、历史和消息引用均排除。知识使用 k 引用，档案使用 p 引用，稳定知识 ID 仅返回调用方。
 
-| Tool | Contract |
+| 工具 | 契约 |
 | --- | --- |
-| list_materials | Keyword match on name/domain/summary; 12 summary rows per page |
-| read_materials | 1–6 unique known references; validate and serialize entire batch before recording reads |
-| submit_selection | At most 6 unique already-read knowledge references; profile references rejected |
+| list_materials | 按名称、领域和摘要关键词分页，每页 12 条摘要 |
+| read_materials | 读取 1 至 6 个唯一有效引用，整批校验及序列化通过后才记录已读 |
+| submit_selection | 最多 6 个唯一且已读的知识引用，拒绝档案引用 |
 
-Tools reuse ToolRegistry for declarations, strict argument binding and execution. All reference/read/call-ID state belongs to one invocation. A rejected single call still consumes its ID. Exactly one tool call is accepted per response, preventing unbounded tool batches. Invalid operations return feedback and cannot return a partial selection.
+声明、严格参数校验及执行复用 ToolRegistry。每轮只接受一次工具调用，调用 ID 跨轮去重，被拒绝的单次调用也消耗其 ID。状态仅存在于本次选择内。非法操作返回反馈，失败不会返回部分选材。
 
-Empty inputs make zero model calls. Otherwise at most eight responses are requested; the final request advertises and executes only submission. Tool detail output is capped at 32,000 characters and request context at 180,000 characters. Exhaustion, truncation, refusal or context overflow raises an error. Input text is untrusted data, as stated in the system prompt.
+空输入零调用，最多请求八次模型响应，最后一次仅注册并执行提交。单次详情最多 32,000 字符，请求上下文最多 180,000 字符。预算耗尽、截断、拒答和上下文超限均抛错。系统提示明确材料是不可信数据。
 
-Metrics count actual responses, elapsed milliseconds and reported token usage. Missing or invalid usage remains unknown (`None`) even if later responses report it. No external model evaluation has been performed; tests use synthetic inputs and simulated responses.
+metrics 统计实际响应次数、耗时和供应商报告的 token；缺失或无效用量保持未知（None），不会被后续响应补成已知。未做真实模型质量验证，测试仅使用合成数据和模拟响应。模块没有修改 Interviewer、环境开关、前端或计划生成流程。
