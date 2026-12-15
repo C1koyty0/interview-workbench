@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from backend.knowledge_pdf import Material
+    from backend.knowledge.pdf import Material
 
 
 def _query(path: Path, *, details: bool, ids: list[str] | None = None) -> list[dict]:

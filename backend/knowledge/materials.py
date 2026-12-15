@@ -7,9 +7,9 @@ from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
-from backend import knowledge_store
+from backend.knowledge import store as knowledge_store
 from backend.config import settings
-from backend.knowledge_pdf import import_pdfs
+from backend.knowledge.pdf import import_pdfs
 
 
 def catalog() -> list[dict]:
@@ -63,9 +63,3 @@ def build(directory: Path, database: Path) -> int:
     return import_pdfs(_directory_sources(directory), partial(knowledge_store.replace_all, database))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--database", type=Path, default=Path("local/knowledge.db"))
-    args = parser.parse_args()
-    print(build(args.directory, args.database))
