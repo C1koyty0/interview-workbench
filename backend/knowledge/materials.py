@@ -61,5 +61,3 @@ def _directory_sources(directory: Path) -> Iterator[tuple[str, BinaryIO]]:
 
 def build(directory: Path, database: Path) -> int:
     return import_pdfs(_directory_sources(directory), partial(knowledge_store.replace_all, database))
-
-

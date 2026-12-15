@@ -64,3 +64,24 @@ ON CONFLICT(id) DO UPDATE SET summary = excluded.summary;
 ```
 
 `raw_library()` 按指定来源归并条目，合并正文并保留各来源和页码。原始目录与 read 接口保持独立。未整理条目仍使用原资料 ID。重名不代表等价，归并前需核实主题和适用版本。重复绑定、来源失效或标识冲突会阻止生成。资料改版后可更新 sources 保留知识点 ID。新增归并不会追溯改写旧场次的关联。
+
+## 离线候选提炼与任务恢复
+
+导入仍只解析 PDF。候选提炼必须显式运行，且不发布、不接入 Planner：
+
+```sh
+python -m backend.knowledge.offline --database local/knowledge.db --ids MATERIAL_ID
+python -m backend.knowledge.offline --database local/knowledge.db --all
+```
+
+运行前另行确认模型、材料范围和预算。模型通信复用 backend/llm；本轮验证只使用临时数据库、合成材料和模拟响应。
+
+`knowledge_tasks` 在材料 ID、实际输入摘要、阶段、处理契约摘要上唯一。契约包含模板、schema、参数、模型、端点及版本，不保存 API 密钥。原始资料、候选和尝试分开保存；`analysis.current` 必须传入最新材料，来源、页码或正文变化均使旧结果退出当前视图，历史仍可通过完整工作键查询。人工 edits 的覆盖优先级保持不变。
+
+领取在 BEGIN IMMEDIATE 内检查缓存及租约，提交短事务后才请求模型。每次领取随机 token；成功、失败、结果写入和尝试状态在同一事务内条件提交。过期执行者无法覆盖新结果。重复提交不改终态尝试。失败可直接重跑相同命令；进程退出后等待租约过期再重跑。旧尝试回收时标记 expired。
+
+初始租约覆盖配置的各次 timeout、重试延迟并加 60 秒余量。httpx 的 timeout 是分阶段限制，并非绝对总时长；请求期间每三分之一租期续租。进程暂停、数据库长时间繁忙或续租失败时可能丢失租约，迟到结果丢弃。供应商已收到请求后的崩溃仍可能导致重复费用，不能保证供应商端恰好一次。
+
+候选须含唯一 ID、结论及可在正文精确定位的连续引文。截断、拒答、结构错误、空结果、重复结论及无法定位的引文整次失败。候选不代表事实正确，后续 PR B 独立复核与准入。
+
+批次返回 calls（实际 transport 调用数）、cached、skipped、committed、failed、discarded。底层网络重试可能包含多个供应商请求。尝试记录实际模型、用量及安全失败类别；缺失用量保存 NULL，不能按零计算。未知程序错误直接传播，不伪装为模型响应失败。
