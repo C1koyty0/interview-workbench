@@ -83,14 +83,14 @@ onUnmounted(() => {
 <template>
   <section class="plan-preparation" aria-labelledby="plan-preparation-title" aria-live="polite">
     <h3 id="plan-preparation-title">面试计划</h3>
-    <p class="muted">简历深挖完成后即可生成包含考察维度、4–8 个主问题和评分标准的计划，无需等待优化建议。同一份简历后续面试会复用此计划，直到你主动重新生成。问题和标准仅供面试官内部使用。</p>
+    <p class="muted">简历深挖完成后即可生成包含考察维度、4–8 个主问题和评分标准的计划，无需等待优化建议。后续面试优先复用可用计划。开启自主选材后，能力档案或知识材料变化时会重新规划。问题和标准仅供面试官内部使用。</p>
     <p v-if="!preparation && loading" class="muted">正在查询准备状态…</p>
     <template v-if="preparation">
       <p v-if="!preparation.eligible" class="muted">{{ preparation.reason }}</p>
       <p v-else-if="active" class="muted">正在生成完整面试计划，可离开页面，结果会保留。</p>
       <p v-else-if="preparation.latest?.status === 'failed'" class="inline-error">{{ preparation.latest.error }}</p>
       <p v-else-if="preparation.available">面试计划已保存，后续面试将复用此计划。</p>
-      <p v-else class="muted">尚未生成面试计划。也可以直接开始面试，系统会先生成并保存完整计划。</p>
+      <p v-else class="muted">当前没有可复用的面试计划。也可以直接开始面试，系统会先生成并保存完整计划。</p>
       <p v-if="preparation.latest?.status === 'failed' && preparation.available" class="muted">上次成功的计划仍已保留，后续面试继续使用该计划。</p>
       <button v-if="preparation.retryable" class="secondary" :disabled="active || submitting || loading" @click="generate(true)">重试未完成步骤</button>
       <button class="secondary" :disabled="!preparation.eligible || active || submitting || loading" @click="generate()">

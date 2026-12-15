@@ -42,6 +42,7 @@ Interview Workbench 围绕简历准备、文字面试和面试复盘组织功能
 | --- | --- |
 | 面试整体架构 | [模拟面试架构](ai-interview-design.md) |
 | Agent 职责、提问与状态编排 | [面试 Agent 设计入口](interview-agent/README.md) |
+| 规划选材与跨场记录 | [规划工具](planner-agent.md)、[技术资料](knowledge.md)、[能力档案](profile.md) |
 | 计划生成与复用 | [面试计划](ai-interview/plan.md)、[分步生成契约](prompts/plan-generation.md) |
 | 会话生命周期与上下文 | [面试会话](ai-interview/session.md) |
 | 证据、点评与汇总 | [面试点评](ai-interview/review.md) |

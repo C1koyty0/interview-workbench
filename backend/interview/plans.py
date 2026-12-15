@@ -3,6 +3,7 @@
 import copy
 import json
 import logging
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -24,7 +25,9 @@ from backend.llm.transport import ChatRequest, LLMConfig, LLMError, complete
 from backend.models import InterviewPlan, InterviewPlanRequest, ResumeVersion
 from backend.resumes import validated_deep_dive
 from backend.config import settings
+from backend.interview import planning_sources
 from backend.interview.plan_steps import (
+    material_contract, sourced_questions,
     STEP_PROMPTS, questions_input, validate_questions, validate_criteria, criteria_input, assemble_plan, response_format, schema_instruction,
 )
 from backend.llm.structured_output import configured_llm, parse_json_object
@@ -52,6 +55,7 @@ class PlanQuestion(BaseModel):
     content: NonEmpty
     dimension: NonEmpty
     source_point_refs: list[NonEmpty]
+    knowledge_ids: list[NonEmpty] = Field(default_factory=list, max_length=6)
 
 
 class PlanContent(BaseModel):
@@ -88,7 +92,11 @@ def validate_plan(data: dict, snapshot: dict) -> dict:
             raise ValueError("Unknown dimension")
         if len(question.source_point_refs) != len(set(question.source_point_refs)) or not set(question.source_point_refs) <= refs:
             raise ValueError("Invalid source references")
-    return plan.model_dump()
+        if question.knowledge_ids:
+            allowed = snapshot.get('planning', {}).get('knowledge_ids', [])
+            if len(set(question.knowledge_ids)) != len(question.knowledge_ids) or not set(question.knowledge_ids) <= set(allowed):
+                raise ValueError('Invalid knowledge references')
+    return plan.model_dump(exclude_defaults=True)
 
 
 def plan_out(plan: InterviewPlan) -> dict:
@@ -103,8 +111,11 @@ def valid_plan(db: Session, resume_id: int, content_hash: str) -> InterviewPlan 
         InterviewPlan.resume_id == resume_id,
         InterviewPlan.status == "complete", InterviewPlan.schema_version == SCHEMA_VERSION,
     ).order_by(InterviewPlan.id.desc()))
+    current = planning_sources.freeze(db, persist=False) if settings.planner_agent_enabled else None
     for item in candidates:
         try:
+            if item.source_snapshot.get('planning') != current:
+                continue
             if item.source_snapshot['content_hash'] != content_hash:
                 continue
             validate_plan(item.plan, item.source_snapshot)
@@ -155,13 +166,19 @@ def _reserve_plan(resume_id: int, request_id: str, *, force: bool = False, templ
                   "schemas": {name: schema_instruction(name) for name in STEP_PROMPTS},
                   "response_formats": {name: response_format(name, settings.interview_plan_output_mode)
                                        for name in STEP_PROMPTS}}
+        tasks = {name: {"status": "queued", "result": None, "attempts": []} for name in STEP_PROMPTS}
+        if settings.planner_agent_enabled:
+            snapshot['planning'] = planning_sources.freeze(db, persist=True)
+            source_hash = digest(snapshot)
+            material_contract(prompt)
+            tasks['selection'] = {'status': 'queued', 'result': None, 'attempts': []}
         item = InterviewPlan(
             resume_id=resume_id, request_id=request_id, source_hash=source_hash, source_snapshot=snapshot,
             schema_version=SCHEMA_VERSION, status="queued", model=config.model,
             generation_config={"endpoint": config.endpoint, "model": config.model, "timeout": config.timeout,
                                "network_retries": config.network_retries, "max_tokens": 4096, "temperature": 0.2,
                                "output_mode": settings.interview_plan_output_mode, "content_references": "names"},
-            steps={name: {"status": "queued", "result": None, "attempts": []} for name in STEP_PROMPTS},
+            steps=tasks,
             prompt_id=STEP_PROMPTS["questions"], prompt_version=template.version, prompt_snapshot=prompt, prompt_hash=digest(prompt),
         )
         db.add(item)
@@ -196,7 +213,7 @@ def validation_feedback(exc: Exception) -> str:
         return 'invalid_json'
     return str(exc) if str(exc) in {
         'duplicate_dimensions', 'dimension_coverage', 'source_references', 'duplicate_questions',
-        'criteria_coverage', 'truncated', 'empty_response',
+        'knowledge_references', 'criteria_coverage', 'truncated', 'empty_response',
     } else 'invalid_output'
 
 
@@ -278,6 +295,31 @@ def run_step(plan_id: int, name: str, payload: dict, prompt: dict, generation: d
     raise AssertionError('unreachable')
 
 
+def select_for_plan(plan_id: int, config: LLMConfig, resume: dict, frozen: dict, steps: dict) -> dict:
+    task = steps['selection']
+    if task['status'] == 'complete':
+        return task['result']
+    attempt = {'status': 'running', 'started_at': datetime.now(timezone.utc).isoformat()}
+    task['attempts'].append(attempt)
+    task['status'] = 'running'
+    save_steps(plan_id, steps)
+    started = time.monotonic()
+    try:
+        with span('interview.plan.selection', attributes={'interview.plan_id': plan_id}):
+            result = planning_sources.select(config, resume, frozen)
+        task.update(status='complete', result=result)
+        attempt.update(status='complete', usage=result.get('metrics'))
+        return result
+    except Exception:
+        task.update(status='failed', error='selection_failed')
+        attempt['status'] = 'failed'
+        raise
+    finally:
+        attempt.update(duration_ms=round((time.monotonic() - started) * 1000),
+                       completed_at=datetime.now(timezone.utc).isoformat())
+        save_steps(plan_id, steps)
+
+
 def process_steps(plan_id: int, snapshot: dict, prompt: dict, generation: dict, steps: dict) -> None:
     """复用已完成的阶段，按出题、生成评分标准的顺序组装计划。"""
     result = None
@@ -294,11 +336,22 @@ def process_steps(plan_id: int, snapshot: dict, prompt: dict, generation: dict, 
             question_payload = snapshot
             question_validator, criteria_validator = legacy.validate_questions, legacy.validate_criteria
             criteria_payload, assembler = legacy.criteria_input, legacy.assemble_plan
+        selection = None
+        if 'selection' in steps:
+            selection = select_for_plan(plan_id, config, question_payload, snapshot['planning'], steps)
+            question_payload.update(planning_sources.material_input(selection))
+            def question_validator(value, source):
+                return sourced_questions(value, source, selection['knowledge'])
         questions = steps['questions']['result'] if steps['questions']['status'] == 'complete' else run_step(
             plan_id, 'questions', question_payload, prompt, generation, config, steps,
             lambda value: question_validator(value, snapshot))
+        criteria_data = criteria_payload(snapshot, questions)
+        if selection:
+            used = {ref for row in questions['questions'] for ref in row.get('knowledge_ids', [])}
+            relevant = [row for row in selection['knowledge'] if row['id'] in used]
+            criteria_data.update(planning_sources.material_input({'knowledge': relevant}, criteria=True))
         criteria = steps['criteria']['result'] if steps['criteria']['status'] == 'complete' else run_step(
-            plan_id, 'criteria', criteria_payload(snapshot, questions), prompt, generation, config, steps,
+            plan_id, 'criteria', criteria_data, prompt, generation, config, steps,
             lambda value: criteria_validator(value, questions))
         result = validate_plan(assembler(questions, criteria), snapshot)
     except LLMError as exc:
@@ -307,9 +360,11 @@ def process_steps(plan_id: int, snapshot: dict, prompt: dict, generation: dict, 
         error = '计划输出格式或来源校验失败，请重试未完成步骤'
     except Exception:
         error = '计划生成或步骤保存失败，请检查模型设置后重试未完成步骤'
+    if steps.get('selection', {}).get('status') == 'failed':
+        error = '规划选材失败，请检查资料快照与模型工具支持后重试'
     if error:
         mark_failure('interview.plan')
-    attempts = [attempt for task in steps.values() for attempt in task['attempts']]
+    attempts = [attempt for name, task in steps.items() if name != 'selection' for attempt in task['attempts']]
     metadata = {key: attempts[-1].get(key) for key in ('model', 'finish_reason', 'usage', 'request_id')} if attempts else None
     try:
         with SessionLocal.begin() as db:
@@ -490,7 +545,10 @@ def plan_status(resume_id: int):
         except ValueError as exc:
             return {"eligible": False, "reason": str(exc), "latest": plan_out(latest) if latest else None,
                     "available": None, "retryable": retryable}
-        available = valid_plan(db, resume_id, resume.content_hash)
+        try:
+            available = valid_plan(db, resume_id, resume.content_hash)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            raise HTTPException(503, '无法加载规划资料，请检查知识库和能力档案') from exc
         return {"eligible": True, "reason": None, "latest": plan_out(latest) if latest else None,
                 "available": plan_out(available) if available else None,
                 "retryable": retryable}

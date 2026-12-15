@@ -39,6 +39,7 @@ class MaintainState(StrictModel):
 
 
 class MainExtra(StrictModel):
+    plan_ref: str | None = Field(default=None, description='仅在实际考察同一题的知识点时填写对应 plan_ref，另起主题时省略')
     dimension_id: Text
     objective: Text
     question: Text
@@ -105,6 +106,13 @@ def advance(update: MainUpdate | FollowUpdate | EndUpdate, state: ActiveIntervie
             raise ValueError('dimension_id must reference a planned dimension name')
         current = {'id': str(uuid.uuid4()), 'dimension_id': extra.dimension_id,
                    'objective': extra.objective, 'question': extra.question, 'pending_points': []}
+        if extra.plan_ref is not None:
+            planned = next((q for i, q in enumerate(state.plan['questions'], 1)
+                            if extra.plan_ref == f'P{i}' and q.get('knowledge_ids')
+                            and q['dimension'] == extra.dimension_id), None)
+            if planned is None:
+                raise ValueError('plan_ref must match a referenced question in this dimension')
+            current['knowledge_ids'] = list(planned['knowledge_ids'])
         questions.append(current)
     elif update.status == 'follow_up' and current is None:
         raise ValueError('follow_up requires a current main question; use main_question first')

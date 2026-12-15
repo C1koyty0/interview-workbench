@@ -362,3 +362,33 @@ def test_registered_tool_runs_and_continues_without_loop_changes(interview_db, m
     submit(sid, token)
     assert len(seen) == 2
     assert interviews.store.read(sid).messages[-1]['content'] == '如何验证？'
+
+
+def test_planned_knowledge_binding_is_private_and_validated(interview_db, monkeypatch):
+    sid, token = start()
+    state = interviews.store.read(sid)
+    state.plan['questions'][0]['knowledge_ids'] = ['internal-topic']
+    interviews.store.write(state)
+    requests = []
+
+    def model(config, request):
+        requests.append(request)
+        return tool_reply('main_question', {
+            'dimension_id': PLAN['dimensions'][0]['dimension'], 'objective': '验证技术取舍',
+            'question': '当时有哪些可选方案？', 'plan_ref': 'P2' if len(requests) == 1 else 'P1',
+        })
+
+    monkeypatch.setattr(interviews, 'complete', model)
+    submit(sid, token)
+    assert len(requests) == 2
+    assert 'internal-topic' not in str(requests) and 'P1' in str(requests[0].messages)
+    state = interviews.store.read(sid)
+    assert len(state.examination['questions']) == 2
+    assert state.examination['questions'][-1]['knowledge_ids'] == ['internal-topic']
+    assert 'internal-topic' not in str(state.messages)
+    interviews.finish_interview(sid)
+    assert 'internal-topic' not in str(interviews.get_active(sid, None))
+    assert 'internal-topic' not in str(interviews.history())
+    with interview_db() as db:
+        item = db.get(InterviewSession, sid)
+        assert item.examination['questions'][-1]['knowledge_ids'] == ['internal-topic']

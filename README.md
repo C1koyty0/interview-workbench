@@ -189,3 +189,16 @@ git diff --check
 ```
 
 自动测试使用合成数据、临时数据库和模拟模型，不依赖个人账户或真实凭据。面试质量测评可使用仓库内的 [测评 Skill](.agents/skills/interview-evaluation/SKILL.md)，私人样本和运行结果仍放在忽略目录。
+
+## 自主选材（可选）
+
+默认使用原有两步规划。在仓库根目录运行 `.venv/bin/python -m backend.knowledge "/path/to/pdfs"` 提取原始材料。按[知识库说明](docs/knowledge.md)单独执行 LLM 整理与疑点复核，未处理条目不参与规划。确认允许发送资料后，在后端环境或 `.env` 中设置以下两项，重启后端后生成新计划。
+
+```dotenv
+INTERVIEW_WORKBENCH_PLANNER_AGENT_ENABLED=true
+INTERVIEW_WORKBENCH_KNOWLEDGE_DB=local/knowledge.db
+```
+
+可省略第二项，仅使用个人档案。开启后，当前本地用户跨简历的能力摘要、按需读取的点评要点和资料正文会进入模型请求及可能启用的追踪。容器运行时应将知识库挂载到容器内并指定对应路径。历史事实、提问和评分仍以各自场次的证据为准。关闭开关后新规划沿用原流程，已创建任务的重试仍按冻结的输入执行。
+
+详见[知识库](docs/knowledge.md)、[能力档案](docs/profile.md)和[规划工具与重试](docs/planner-agent.md)。

@@ -32,7 +32,11 @@ class FullHistoryContextBuilder:
         if prompt.name != 'interview-agent-tools-turn':
             from backend.interview.tool_loop import ReplyOutputError
             raise ReplyOutputError('面试工具契约已升级，请结束本场并重新开始')
-        messages = prompt.render({'plan': json.dumps(state.plan, ensure_ascii=False)})
+        plan = deepcopy(state.plan)
+        for index, question in enumerate(plan.get('questions', []), 1):
+            if question.pop('knowledge_ids', None):
+                question['plan_ref'] = f'P{index}'
+        messages = prompt.render({'plan': json.dumps(plan, ensure_ascii=False)})
         history = deepcopy(state.protocol)
         # Protocol has tool calls/results, while public messages contain candidate text only.
         pending = [m for m in state.messages if m['role'] == 'user'

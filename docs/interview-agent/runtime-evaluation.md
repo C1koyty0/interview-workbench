@@ -36,3 +36,9 @@ Pi将缓存命中计入`usage.cacheRead`，`usage.input`表示非缓存输入；
 运行结果、验证脚本和本地依赖位于忽略目录`local/evaluations/interview-agent/pi-core-spike/`。本文件只保留当前结论和边界。
 
 能力参考：[Pi Agent Core](https://github.com/earendil-works/pi/blob/main/packages/agent/README.md)、[Pi AI](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md)。
+
+## Planner 与 Interviewer 的执行边界
+
+本轮保留 Python 运行时，两个循环共用模型通信与 ToolRegistry。注册表生成工具声明，通过 SDK 校验调用结构并绑定参数。每个执行循环分别限制调用数量并检查本次历史中的重复 ID。选材只读、允许丢弃未提交的中间结果，最终一次提交；面试中的状态维护可以独立发布，需要处理用户中断、迟到写入和已提交操作的恢复。两者分别管理预算、业务校验和停止条件。将单场状态引入选材循环会使离线规划依赖活动面试。
+
+Pi Core 继续作为独立实验，当前没有新的同输入实测能证明跨进程运行的净收益。切换前需在两种流程分别验证回执一致性、协议回放、失败恢复、追踪及端到端耗时，再比较可删除的自研代码和新增部署成本。现有合成对照只覆盖 Python 路径。

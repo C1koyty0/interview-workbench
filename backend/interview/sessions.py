@@ -18,6 +18,7 @@ from backend.tracing import traced
 from backend.interview.telemetry import update_attributes, record_update_applied, record_update_discarded
 from backend.db import SessionLocal
 from backend.interview.context import FullHistoryContextBuilder
+from backend.interview.planner_agent import MAX_CALLS
 from backend.interview.plans import process_plan, reserve_plan, source_snapshot, validate_plan
 from backend.interview.reviews import dispatch_reviews, frozen_review, public_review, retry_review
 from backend.interview.tool_loop import ReplyOutputError, run_tools
@@ -44,6 +45,9 @@ def session_out(item: InterviewSession, state: ActiveInterview | None = None) ->
     def timestamp(value):
         return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
 
+    examination = copy.deepcopy(item.examination) if item.status == "ended" else None
+    for question in (examination or {}).get('questions', []):
+        question.pop('knowledge_ids', None)
     return {
         "id": item.id, "resume_id": item.resume_id, "status": state.phase if state else item.status,
         "error": state.error if state else item.error, "started_at": timestamp(item.started_at),
@@ -51,7 +55,7 @@ def session_out(item: InterviewSession, state: ActiveInterview | None = None) ->
         "rounds": 1 + sum(m['role'] == 'user' for m in state.messages) if state and state.started_at else item.rounds,
         "messages": state.messages if state else (item.transcript or []),
         "inflight": bool(state.inflight) if state else False,
-        "examination": item.examination if item.status == "ended" else None,
+        "examination": examination,
         "review_status": item.review_status, "review_reason": item.review_reason,
         "review": public_review(item.review), "server_now": utcnow(),
     }
@@ -123,6 +127,8 @@ def prepare_interview(session_id: str) -> None:
             pending = db.get(InterviewPlan, plan_status['id'])
             generation = pending.generation_config
             attempts = 4 if pending.steps is not None else 1
+            if pending.steps and 'selection' in pending.steps:
+                attempts += MAX_CALLS
             wait_budget = attempts * (generation['timeout'] * (generation['network_retries'] + 1) + 15)
         waiting_until = time.monotonic() + max(125, wait_budget)
         while True:
@@ -130,7 +136,7 @@ def prepare_interview(session_id: str) -> None:
                 plan = db.get(InterviewPlan, plan_status['id'])
                 if plan.status == 'complete':
                     state.plan = validate_plan(plan.plan, plan.source_snapshot)
-                    state.source = plan.source_snapshot
+                    state.source = {k: v for k, v in plan.source_snapshot.items() if k != 'planning'}
                     plan_id = plan.id
                     break
                 if plan.status not in {'queued', 'running'} or time.monotonic() >= waiting_until:
