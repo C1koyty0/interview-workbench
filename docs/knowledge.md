@@ -8,9 +8,30 @@
 
 在 `.env` 设置 `INTERVIEW_WORKBENCH_KNOWLEDGE_DB=local/knowledge.db` 并重启后端即可启用查询。自定义位置时，导入使用 `--database`，配置指向同一文件。路径相对于进程工作目录。未配置时返回空列表，显式指定的库缺失或损坏时抛出错误。此工具只管理原始材料和人工修订，面试规划不会读取该库。
 
+## 解析、导入和存储的边界
+
+- `backend.knowledge_pdf.parse_pdf(filename, stream)` 从可定位的二进制流提取单份资料，返回带字段名的材料记录。调用方提供稳定的来源文件名并负责关闭流，解析器不访问数据库或读取应用配置。
+- `import_pdfs(sources, replace_all)` 接收一批文件名与流。全部解析成功后才调用一次写入函数。写入函数负责原子替换整批数据。只需预览或解析单个文件时，直接调用 `parse_pdf`，避免用单个文件覆盖已有库。
+- `backend.knowledge_store` 负责 SQLite 查询和事务，显式接收数据库路径。全量读取可见材料使用一次查询，人工归并由上层完成。替换存储时无需修改书签和页码处理。
+- `backend.knowledge.build(directory, database)` 是当前目录导入入口，逐个打开文件并把完整批次交给 SQLite。命令行负责选择目录和目标库。未新增在线接口。
+
+例如，只解析一份来自内存的 PDF，或将完整批次交给内存存储，可分别调用以下入口。
+
+```python
+from io import BytesIO
+from backend.knowledge_pdf import import_pdfs, parse_pdf
+
+with BytesIO(pdf_bytes) as stream:
+    points = parse_pdf("example.pdf", stream)
+
+batches = []
+with BytesIO(pdf_bytes) as stream:
+    import_pdfs([("example.pdf", stream)], batches.append)
+```
+
 ## 导入和复核
 
-有分层书签的资料按第二层题目或小节切分，保留更深层子标题正文。单层书签按标题切分。没有书签时识别单独占一行的「小标题」。文件名按 NFC 规范化，文本按 NFKC 规范化。书签匹配允许空白差异，字形错乱时尝试用行首题号定位。无法定位的书签会打印页码并跳过，部分内容可能并入前一节。空正文不入库。没有 PDF、任一文件没有可识别条目或解析异常时中止，保留上次成功导入的数据。
+有分层书签的资料按第二层题目或小节切分，保留更深层子标题正文。单层书签按标题切分。没有书签时识别单独占一行的「小标题」。文件名按 NFC 规范化，文本按 NFKC 规范化。书签匹配允许空白差异，字形错乱时尝试用行首题号定位。无法定位的书签会记录页码警告并跳过，部分内容可能并入前一节。空正文不入库。没有 PDF、任一文件没有可识别条目或解析异常时中止，保留上次成功导入的数据。
 
 每条记录是原文节选。领域来自文件名，默认摘要截取正文前 64 个字符。图表、扫描页和异常字体可能导致缺字、错字或分段错误，不做 OCR。页码按 PDF 文件从 1 开始计数，复核时以原件为准。
 
