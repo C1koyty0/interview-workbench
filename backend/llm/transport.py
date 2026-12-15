@@ -1,10 +1,7 @@
 """发送兼容 OpenAI 的对话请求。调用 complete(config, request) 获取 ChatResponse。"""
 
 import math
-import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -60,22 +57,6 @@ class LLMError(RuntimeError):
         super().__init__(f"模型通信失败：{category}{suffix}")
 
 
-def _retry_delay(response: httpx.Response | None, attempt: int, maximum: float) -> float:
-    if response is not None:
-        value = response.headers.get("Retry-After")
-        if value:
-            try:
-                seconds = float(value)
-            except ValueError:
-                try:
-                    seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-                except (TypeError, ValueError, OverflowError):
-                    seconds = 0
-            if math.isfinite(seconds):
-                return min(max(seconds, 0), maximum)
-    return min(0.5 * 2 ** attempt, maximum)
-
-
 def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
     """按传入配置发送请求并处理重试，业务层负责校验回答内容。"""
     from backend.llm.diagnostics import record_failure
@@ -116,14 +97,21 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
         return response
 
 
-def _client(config: LLMConfig) -> OpenAI:
-    # SDK 默认跟随重定向并自动重试，这里保留原有 HTTP 行为和单一重试预算。
-    try:
-        endpoint = httpx.URL(config.endpoint)
-    except httpx.InvalidURL:
-        raise LLMError("request") from None
-    return OpenAI(api_key=config.api_key, base_url=endpoint, timeout=config.timeout,
-                  max_retries=0, http_client=HTTPClient(timeout=config.timeout))
+class _ChatClient(OpenAI):
+    def __init__(self, config: LLMConfig, endpoint: httpx.URL):
+        self._delay_limit = config.max_retry_delay
+        super().__init__(api_key=config.api_key, base_url=endpoint, timeout=config.timeout,
+                         max_retries=config.network_retries, http_client=HTTPClient(timeout=config.timeout))
+
+    @property
+    def default_headers(self) -> dict[str, str]:
+        # 兼容服务可以指向第三方。只发送本次配置的认证信息，隔离 SDK 的全局环境请求头。
+        return {"Accept": "application/json", "Content-Type": "application/json", **self.auth_headers}
+
+    def _calculate_retry_timeout(self, remaining_retries, options, response_headers=None) -> float:
+        # SDK 没有公开的单次退避上限配置。仅限制最终延迟，重试判断和退避算法交给 SDK。
+        delay = super()._calculate_retry_timeout(remaining_retries, options, response_headers)
+        return min(delay, self._delay_limit)
 
 
 def _complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
@@ -131,58 +119,47 @@ def _complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
         raise LLMError("authentication")
     if {"model", "messages", "stream"} & request.parameters.keys():
         raise ValueError("model, messages and stream cannot be overridden in parameters")
-    with _client(config) as client:
-        for attempt in range(config.network_retries + 1):
-            response = None
-            try:
-                raw = client.chat.completions.with_raw_response.create(
-                    model=config.model, messages=request.messages, extra_body=request.parameters,
-                )
-            except APITimeoutError:
-                error = LLMError("timeout")
-            except APIConnectionError as exc:
-                if isinstance(exc.__cause__, (httpx.InvalidURL, httpx.UnsupportedProtocol)):
-                    raise LLMError("request") from None
-                if not isinstance(exc.__cause__, httpx.TransportError):
-                    raise LLMError("protocol") from None
-                error = LLMError("network")
-            except APIStatusError as exc:
-                response = exc.response
-                status = exc.status_code
-                category = (
-                    "authentication" if status in {401, 403} else
-                    "rate_limit" if status == 429 else
-                    "server" if status >= 500 else "request"
-                )
-                error = LLMError(category, status)
-                _record_transport_response(config, request, response, error, attempt)
-                if status not in {408, 429, 500, 502, 503, 504}:
-                    raise error from None
-            except httpx.InvalidURL:
-                raise LLMError("request") from None
-            else:
-                # 兼容服务可能只返回部分字段，保留原始工具调用和扩展用量。
-                try:
-                    return _decode_response(raw.http_response)
-                except LLMError as exc:
-                    _record_transport_response(config, request, raw.http_response, exc, attempt)
-                    raise
-            if response is None:
-                from backend.llm.diagnostics import record_failure
-                record_failure(stage='transport.attempt', request=request, error=error, model=config.model,
-                               secrets=(config.api_key,), context={'network_attempt': attempt + 1})
-            if attempt == config.network_retries:
-                raise error from None
-            time.sleep(_retry_delay(response, attempt, config.max_retry_delay))
-    raise AssertionError("unreachable")
+    try:
+        endpoint = httpx.URL(config.endpoint)
+    except httpx.InvalidURL:
+        raise LLMError("request") from None
+    if endpoint.scheme not in {"http", "https"} or not endpoint.host:
+        raise LLMError("request")
+
+    with _ChatClient(config, endpoint) as client:
+        # 仅显式支持的生成参数交给 SDK；供应商扩展不能覆盖客户端的 timeout 等控制项。
+        extensions = request.parameters.copy()
+        standard = {key: extensions.pop(key) for key in (
+            "tools", "tool_choice", "temperature", "max_tokens", "response_format",
+        ) if key in extensions}
+        try:
+            raw = client.chat.completions.with_raw_response.create(
+                model=config.model, messages=request.messages, extra_body=extensions, **standard,
+            )
+        except APITimeoutError:
+            raise LLMError("timeout") from None
+        except APIConnectionError:
+            raise LLMError("network") from None
+        except APIStatusError as exc:
+            status = exc.status_code
+            category = ("authentication" if status in {401, 403} else
+                        "rate_limit" if status == 429 else "server" if status >= 500 else "request")
+            error = LLMError(category, status)
+            _record_transport_response(config, request, exc.response, error)
+            raise error from None
+        try:
+            return _decode_response(raw.http_response)
+        except LLMError as exc:
+            _record_transport_response(config, request, raw.http_response, exc)
+            raise
 
 
-def _record_transport_response(config, request, response, error, attempt):
+def _record_transport_response(config, request, response, error):
     from backend.llm.diagnostics import record_failure
 
     record_failure(stage='transport.response', request=request, error=error, model=config.model,
                    secrets=(config.api_key,), raw_response=response.text,
-                   context={'network_attempt': attempt + 1})
+                   context={'network_attempt': 1 + int(response.request.headers.get('x-stainless-retry-count', 0))})
 
 
 def _decode_response(response: httpx.Response) -> ChatResponse:

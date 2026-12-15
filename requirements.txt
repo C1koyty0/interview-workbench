@@ -1,7 +1,7 @@
 fastapi>=0.115,<1
 uvicorn[standard]>=0.34,<1
 sqlalchemy>=2.0,<3
-openai>=2,<3
+openai>=2.54,<2.55
 httpx>=0.28,<1
 pydantic-settings>=2.7,<3
 pypdf>=5,<7

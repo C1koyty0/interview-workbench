@@ -46,6 +46,6 @@ finish_reason=length、模型拒绝或空内容等信息交给业务侧判断，
 - `backend/llm/transport.py` 提供 `LLMConfig`、`ChatRequest`、`ChatResponse`、`LLMError` 和 `complete`，不依赖应用配置、数据库或业务提示词。调用方显式传入配置、多轮消息及生成参数；返回模型消息、结束原因、用量、模型与可得的请求ID。
 - `backend/llm/structured_output.py` 承担现有配置选择、JSON解码及最多一次输出修复；旧业务保留截断后增加预算等行为。面试计划可传 `repair=False`，不做业务重生成。
 - 简历文本解析位于 `document_parser.py`；平台提题、题库、单题练习和调度已随项目收敛移除。
-- 通信层通过 OpenAI Python SDK 的 Chat Completions 接口发送请求，使用 extra_body 透传模型参数，读取原始响应以兼容供应商扩展字段。SDK 内置重试关闭，统一由通信层执行重试并记录诊断。
-- 网络重试独立配置为0–2次，旧业务默认0次，避免增加原有调用次数。瞬时错误有限退避，支持有上限的Retry-After；认证、参数及协议解码错误不重试。错误诊断不包含上游正文、请求URL或凭据。
+- 通信层通过 OpenAI Python SDK 的 Chat Completions 接口发送请求，标准生成参数通过 SDK 传入，供应商扩展通过 extra_body 透传。保留原始响应的结构校验，兼容缺少标准字段的服务，保留扩展用量和工具历史。认证只使用本次配置，隔离 SDK 环境中的自定义请求头、组织和项目。
+- 网络重试独立配置为0–2次，旧业务默认0次，避免增加原有调用次数。SDK 统一执行重试，默认覆盖网络异常、超时、408、409、429 和 5xx，并遵循 x-should-retry。协议解码和业务纠错不进入网络重试。通信层只对 SDK 算出的等待时间应用 max_retry_delay 上限，升级 SDK 时须验证 _calculate_retry_timeout 签名和退避测试。只记录最终失败，HTTP 响应正文经脱敏写入本地诊断，不对外暴露。
 - 验证：全量125项后端测试、前端构建及空白检查通过，网络均模拟。真实模型质量不属于本阶段验收。
