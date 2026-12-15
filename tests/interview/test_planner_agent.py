@@ -154,3 +154,19 @@ def test_nested_profile_objects_never_reach_model(monkeypatch):
     planner.select_materials(CONFIG, {}, [], profile)
     assert 'SECRET' not in str(requests)
     assert 'safe' in requests[1].messages[-1]['content']
+
+
+@pytest.mark.parametrize(('refs', 'error'), [
+    (['k1', 'k1'], '重复的知识编号：k1'),
+    (['k2'], '未读取的知识编号：k2'),
+    (['p1', 'k9'], '无效的知识编号：p1、k9'),
+    (['k2', 'k1', 'k1', 'k2', 'p1'], '重复的知识编号：k2、k1；未读取的知识编号：k2；无效的知识编号：p1'),
+])
+def test_submit_reports_all_problem_refs_and_allows_retry(monkeypatch, refs, error):
+    requests = simulate(monkeypatch, ('read_materials', {'refs': ['k1', 'p1']}),
+                        ('submit_selection', {'knowledge_refs': refs, 'guidance': '首次提交'}), SUBMIT)
+    rows = [*KNOWLEDGE, {**KNOWLEDGE[0], 'id': 'second'}]
+    result = planner.select_materials(CONFIG, {}, rows, PROFILE)
+    feedback = json.loads(requests[2].messages[-1]['content'])
+    assert feedback == {'ok': False, 'error': error, 'rounds_left': 6}
+    assert result['knowledge'] == KNOWLEDGE
