@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="INTERVIEW_WORKBENCH_", env_file=".env", extra="ignore")
 
     data_dir: Path = Path("data")
+    knowledge_db: Path | None = None
     database_url: str | None = None
     openai_base_url: str = "https://api.deepseek.com"
     openai_api_key: str = ""
