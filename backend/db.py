@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from backend.config import settings
 
@@ -45,8 +45,9 @@ def init_db():
     from backend import models  # noqa: F401
 
     with engine.begin() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
         version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-        if version > 11:
+        if version > 12:
             raise RuntimeError(f"Unsupported database schema version: {version}")
         # Removed collection/question tables remain untouched in existing databases.
         # Fresh databases create only the interview application's tables.
@@ -65,4 +66,10 @@ def init_db():
             for name in ('examination', 'model_protocol'):
                 if name not in columns:
                     connection.exec_driver_sql(f'ALTER TABLE interview_sessions ADD COLUMN {name} JSON')
-        connection.exec_driver_sql("PRAGMA user_version=11")
+        if version < 12:
+            from backend.interview.profile import backfill
+
+            with Session(bind=connection) as db:
+                backfill(db)
+                db.flush()
+        connection.exec_driver_sql("PRAGMA user_version=12")

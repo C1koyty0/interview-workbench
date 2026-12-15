@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.db import Base
@@ -95,3 +95,24 @@ class InterviewSession(Base):
     review_reason: Mapped[str | None] = mapped_column(String(40))
     review: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProfileVersion(Base):
+    __tablename__ = 'profile_versions'
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'superseded', 'invalid')", name='ck_profile_status'),
+        Index('uq_active_profile', 'profile_id', unique=True, sqlite_where=text("status = 'active'")),
+        Index('ix_profile_history', 'profile_id', 'ended_at'),
+        Index('ix_profile_session', 'session_id'),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[str] = mapped_column(Text)
+    session_id: Mapped[str] = mapped_column(ForeignKey('interview_sessions.id'))
+    main_question_id: Mapped[str] = mapped_column(String(36))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    question_index: Mapped[int] = mapped_column(Integer)
+    observation: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20))
+    create_time: Mapped[datetime] = mapped_column('createTime', DateTime(timezone=True), default=utcnow)
+    update_time: Mapped[datetime] = mapped_column('updateTime', DateTime(timezone=True), default=utcnow, onupdate=utcnow)
