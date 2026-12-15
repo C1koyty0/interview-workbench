@@ -14,7 +14,7 @@ def test_fresh_database_contains_only_interview_tables(tmp_path, monkeypatch):
     database.init_db()
     assert set(inspect(engine).get_table_names()) == {
         'app_settings', 'resume_versions', 'interview_plans',
-        'interview_plan_requests', 'interview_sessions',
+        'interview_plan_requests', 'interview_sessions', 'profile_versions',
     }
     engine.dispose()
 
