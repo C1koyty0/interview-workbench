@@ -16,12 +16,13 @@ from backend.prompts.contracts import PromptSnapshot
 from backend.tracing import traced
 from backend.db import SessionLocal
 from backend.interview.context import MAX_CONTEXT_CHARS
+from backend.interview.profile import sync_session
 from backend.llm.diagnostics import record_failure
 from backend.llm.transport import ChatRequest, complete
 from backend.models import InterviewSession
 from backend.llm.structured_output import configured_llm
 from backend.interview.review_groups import (
-    WORKFLOW, active_groups, group_questions, local_input, question_ids, validate_local, validate_summary_references,
+    PROFILE_INSTRUCTION, WORKFLOW, active_groups, group_questions, local_input, question_ids, validate_local, validate_summary_references,
 )
 
 TASKS = ('assessment', 'questions')
@@ -38,6 +39,7 @@ def frozen_review(plan: dict, messages: list[dict], context: dict | None = None,
                              'error': (errors or {}).get(name)} for name in TASKS}}
     if 'examination' in (context or {}):
         review['workflow'] = WORKFLOW
+        review['profile_instruction'] = PROFILE_INSTRUCTION
         review['input']['main_question_groups'] = group_questions(messages, context['examination'])
         review['main_questions'] = {}
     return review
@@ -165,13 +167,16 @@ def update_grouped_review(session_id: str, update) -> dict:
         review = copy.deepcopy(item.review)
         update(review)
         aggregate(item, review)
+        sync_session(db, item)
         return review
 
 
-def grouped_request(template: dict, payload: dict, config) -> ChatRequest:
+def grouped_request(template: dict, payload: dict, config, *, instruction: str = "") -> ChatRequest:
     from backend.interview.model import turn_parameters
     prompt = PromptSnapshot.model_validate(template)
     messages = prompt.render({'payload': json.dumps(payload, ensure_ascii=False)})
+    if instruction:
+        messages[0]['content'] += '\n' + instruction
     if len(json.dumps(messages, ensure_ascii=False)) > MAX_CONTEXT_CHARS:
         raise ValueError('context_budget')
     return ChatRequest(messages, {'response_format': {'type': 'json_object'}, 'temperature': 0.2,
@@ -197,7 +202,8 @@ def run_main_question(session_id: str, data: dict, group: dict, child: dict, tem
         update_grouped_review(session_id, lambda review: review['main_questions'][gid].update(repair=state))
 
     try:
-        request = grouped_request(template, local_input(data, group), config)
+        request = grouped_request(template, local_input(data, group), config,
+                                  instruction=data.get('profile_instruction', ''))
         result, response = call_review(config, request, lambda value: validate_local(value, data, group),
                                        context={'session_id': session_id, 'main_question_id': gid},
                                        previous_attempt=child.get('repair'), on_failure=save_repair,
@@ -222,7 +228,11 @@ def process_grouped_review(session_id: str, review: dict, names: list[str]) -> N
                 prompts[key] = load_prompt(name).model_dump(mode='json')
         update_grouped_review(session_id, lambda current: current.update(prompts=prompts))
         config = replace(configured_llm(), timeout=240)
-        data = review['input']
+        # 知识点关联只供本地归档，评审仍只看本场内容。
+        data = copy.deepcopy(review['input'])
+        for owner in (data['plan'], data['context']['examination']):
+            for question in owner.get('questions', []):
+                question.pop('knowledge_ids', None)
         if 'answered_question_ids' not in data:
             from backend.interview.eligibility import classify_evidence
             def save_eligibility_repair(state):
@@ -230,7 +240,7 @@ def process_grouped_review(session_id: str, review: dict, names: list[str]) -> N
             ids = classify_evidence(data, config, prompts['eligibility'],
                 previous_attempt=review.get('eligibility_repair'), on_failure=save_eligibility_repair)
             review = update_grouped_review(session_id, lambda current: current['input'].update(answered_question_ids=ids))
-            data = review['input']
+            data['answered_question_ids'] = ids
         groups = active_groups(data)
 
         def initialize(current):
@@ -252,8 +262,9 @@ def process_grouped_review(session_id: str, review: dict, names: list[str]) -> N
             current.pop('eligibility_recheck', None)
         review = update_grouped_review(session_id, initialize)
         pending = [g for g in groups if review['main_questions'][g['main_question_id']]['status'] != 'complete']
+        local_data = {**data, 'profile_instruction': review.get('profile_instruction')}
         with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = [pool.submit(copy_context().run, run_main_question, session_id, data, group,
+            futures = [pool.submit(copy_context().run, run_main_question, session_id, local_data, group,
                                    review['main_questions'][group['main_question_id']], prompts['questions'], config)
                        for group in pending]
             for future in futures:
@@ -442,3 +453,4 @@ def retry_review(session_id: str) -> None:
             if task['status'] == 'failed':
                 task.update(status='queued', error=None)
         item.review, item.review_status, item.review_reason = review, 'queued', None
+        sync_session(db, item)
