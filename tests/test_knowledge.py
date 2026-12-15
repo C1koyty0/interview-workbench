@@ -3,14 +3,16 @@ from io import BytesIO
 
 import pytest
 
-from backend import knowledge, knowledge_pdf, knowledge_store
+from backend.config import settings
+from backend import knowledge
+from backend.knowledge import pdf as knowledge_pdf, store as knowledge_store
 
 
 def test_opt_in_and_configuration_error(monkeypatch, tmp_path):
-    monkeypatch.setattr(knowledge.settings, "knowledge_db", None)
+    monkeypatch.setattr(settings, "knowledge_db", None)
     assert knowledge.catalog() == knowledge.read(["x"]) == []
     path = tmp_path / "missing.db"
-    monkeypatch.setattr(knowledge.settings, "knowledge_db", path)
+    monkeypatch.setattr(settings, "knowledge_db", path)
     with pytest.raises(sqlite3.OperationalError):
         knowledge.catalog()
     assert not path.exists()
@@ -18,7 +20,7 @@ def test_opt_in_and_configuration_error(monkeypatch, tmp_path):
 
 def test_import_read_and_rebuild(monkeypatch, tmp_path):
     path = tmp_path / "知识.db"
-    monkeypatch.setattr(knowledge.settings, "knowledge_db", path)
+    monkeypatch.setattr(settings, "knowledge_db", path)
     (tmp_path / "面渣逆袭 测试篇.pdf").touch()
     pages = ["前言\n基础\n1.接又？\n第⼀段", "续段\n2. 测 试？\n答案"]
     outline = [(0, "基础", 0), (1, "1.接口？", 0), (1, "2.测试?", 1)]
@@ -55,7 +57,7 @@ def test_unbookmarked_headings_and_nfc():
 def test_curated_topics_keep_sources_and_reject_stale_bindings(monkeypatch, tmp_path):
     import json
 
-    monkeypatch.setattr(knowledge.settings, 'knowledge_db', tmp_path / 'library.db')
+    monkeypatch.setattr(settings, 'knowledge_db', tmp_path / 'library.db')
     rows = [{'id': str(i), 'source': '示例', 'page_start': i, 'page_end': i, 'content': str(i)}
             for i in (1, 2, 3)]
     monkeypatch.setattr(knowledge_store, 'read', lambda path: rows)
