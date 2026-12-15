@@ -1,4 +1,4 @@
-"""原始材料的 SQLite 存储，负责读取人工修订和事务性全量替换。"""
+"""Store source materials in SQLite, apply manual edits on read, and replace batches atomically."""
 
 import sqlite3
 from contextlib import closing
@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from backend.knowledge_pdf import Material
+    from backend.knowledge.pdf import Material
 
 
 def _query(path: Path, *, details: bool, ids: list[str] | None = None) -> list[dict]:
@@ -33,7 +33,7 @@ def catalog(path: Path) -> list[dict]:
 
 
 def read(path: Path, ids: list[str] | None = None) -> list[dict]:
-    """省略 ID 时，在一次查询中返回全部可见的正文及来源。"""
+    """Omit IDs to fetch all visible materials and their sources in one query."""
     return _query(path, details=True, ids=ids)
 
 

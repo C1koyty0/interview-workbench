@@ -1,15 +1,15 @@
-"""组合材料查询与人工归并，为命令行提供目录导入入口。"""
+"""Query materials, apply curated topic mappings, and import PDF directories."""
 
-import argparse
+
 import json
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
-from backend import knowledge_store
+from backend.knowledge import store as knowledge_store
 from backend.config import settings
-from backend.knowledge_pdf import import_pdfs
+from backend.knowledge.pdf import import_pdfs
 
 
 def catalog() -> list[dict]:
@@ -23,7 +23,7 @@ def read(ids: list[str]) -> list[dict]:
 
 
 def raw_library() -> list[dict]:
-    """按人工核对的来源归并，未整理条目保留原引用，不用同名猜测等价关系。"""
+    """Merge only explicitly linked sources. Matching titles do not establish equivalence."""
     path = settings.knowledge_db
     if path is None:
         return []
@@ -61,11 +61,3 @@ def _directory_sources(directory: Path) -> Iterator[tuple[str, BinaryIO]]:
 
 def build(directory: Path, database: Path) -> int:
     return import_pdfs(_directory_sources(directory), partial(knowledge_store.replace_all, database))
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--database", type=Path, default=Path("local/knowledge.db"))
-    args = parser.parse_args()
-    print(build(args.directory, args.database))
