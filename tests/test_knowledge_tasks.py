@@ -25,7 +25,7 @@ def test_legacy_check_request_write_race(tmp_path):
         with sqlite3.connect(path) as db:
             if db.execute("SELECT 1 FROM cache WHERE k='same'").fetchone():
                 return
-            barrier.wait()
+            barrier.wait(timeout=15)
             calls.append('paid')
             with db:
                 db.execute("INSERT OR IGNORE INTO cache VALUES('same')")
@@ -93,7 +93,7 @@ def test_failed_retry_and_atomic_result(tmp_path):
 
 def _process_claim(path, barrier, queue):
     tasks = Tasks(path)
-    barrier.wait()
+    barrier.wait(timeout=15)
     queue.put(tasks.claim(('m','i','extract','v'), 30)[0])
 
 
@@ -149,3 +149,98 @@ def test_renewal_cannot_revive_expired_owner(tmp_path, monkeypatch):
     _, new = tasks.claim(key, 10)
     assert not tasks.renew(key, token, 10)
     assert tasks.finish(key, new, result={'new': True})
+
+
+def _process_analyze(path, row, counter, entered, release, queue):
+    def paid(*_):
+        with counter.get_lock():
+            counter.value += 1
+        entered.set()
+        assert release.wait(15)
+        return output()
+    queue.put(analyze(path, CONFIG, [row], complete=paid))
+
+
+def test_spawn_analyze_only_one_paid_request(tmp_path):
+    import multiprocessing
+    ctx = multiprocessing.get_context('spawn')
+    path = str(tmp_path/'k.db')
+    Tasks(path)
+    counter, entered, release, queue = ctx.Value('i', 0), ctx.Event(), ctx.Event(), ctx.Queue()
+    first = ctx.Process(target=_process_analyze, args=(path, ROW, counter, entered, release, queue))
+    second = ctx.Process(target=_process_analyze, args=(path, ROW, counter, entered, release, queue))
+    first.start()
+    try:
+        assert entered.wait(15)
+        second.start()
+        assert queue.get(timeout=15)['skipped'] == 1
+        assert counter.value == 1
+    finally:
+        release.set()
+        first.join(15)
+        if second.pid:
+            second.join(15)
+    assert first.exitcode == second.exitcode == 0
+    assert queue.get(timeout=5)['committed'] == 1
+
+
+def test_spawn_different_materials_enter_request_together(tmp_path):
+    import multiprocessing
+    ctx = multiprocessing.get_context('spawn')
+    path = str(tmp_path/'k.db')
+    Tasks(path)
+    counter, release, queue = ctx.Value('i', 0), ctx.Event(), ctx.Queue()
+    events = [ctx.Event(), ctx.Event()]
+    workers = [ctx.Process(target=_process_analyze,
+        args=(path, {**ROW, 'id': str(i)}, counter, events[i], release, queue)) for i in range(2)]
+    for worker in workers:
+        worker.start()
+    try:
+        assert all(event.wait(15) for event in events)
+        assert counter.value == 2
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(15)
+    assert all(worker.exitcode == 0 for worker in workers)
+    assert [queue.get(timeout=5)['committed'] for _ in workers] == [1, 1]
+
+
+def test_offline_ids_with_real_import(tmp_path, monkeypatch, capsys):
+    import sys
+    from backend.knowledge import offline, build
+    from backend.knowledge import pdf
+    monkeypatch.setattr(offline.settings, 'knowledge_db', None)
+    source = tmp_path/'pdfs'
+    source.mkdir()
+    (source/'test.pdf').write_bytes(b'fake')
+    material = {**ROW, 'summary': 'summary', 'source': 'test.pdf', 'page_start': 1, 'page_end': 1}
+    monkeypatch.setattr(pdf, 'parse_pdf', lambda *_: [material])
+    path = tmp_path/'k.db'
+    assert build(source, path) == 1
+    monkeypatch.setattr(offline, 'load_credential', lambda: None)
+    monkeypatch.setattr(offline, 'configured_llm', lambda: CONFIG)
+    calls = []
+    def paid(*args):
+        calls.append(args)
+        return output()
+    monkeypatch.setattr('backend.llm.transport.complete', paid)
+    monkeypatch.setattr(sys, 'argv', ['offline', '--database', str(path), '--ids', ROW['id']])
+    offline.main()
+    assert len(calls) == 1
+    offline.main()
+    assert len(calls) == 1
+    assert 'cached' in capsys.readouterr().out
+
+
+def test_failure_reasons_are_safe_fixed_categories(tmp_path):
+    path = tmp_path/'k.db'
+    responses = [
+        (ChatResponse({'content': 'secret bad payload'}, 'length', {}, 'm', None), 'incomplete'),
+        (ChatResponse({'content': 'secret bad payload'}, 'stop', {}, 'm', None), 'schema'),
+        (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'missing'}]})}, 'stop', {}, 'm', None), 'unsupported_quote'),
+        (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'Evidence'}]*2})}, 'stop', {}, 'm', None), 'duplicate_claims')]
+    for response, reason in responses:
+        assert analyze(path, CONFIG, [ROW], complete=lambda *_: response)['failed'] == 1
+        with sqlite3.connect(path) as db:
+            assert db.execute('SELECT error FROM knowledge_attempts ORDER BY rowid DESC LIMIT 1').fetchone()[0] == reason

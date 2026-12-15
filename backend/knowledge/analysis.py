@@ -73,7 +73,8 @@ def analyze(path, config, rows, *, complete=None):
                        for i, c in enumerate(parsed.claims)], 'version': 1}
         except (ValueError, transport.LLMError) as exc:
             # Never persist upstream bodies, credentials, or arbitrary exception strings.
-            error = exc.category if isinstance(exc, transport.LLMError) else 'invalid_output'
+            error = exc.category if isinstance(exc, transport.LLMError) else (
+                str(exc) if str(exc) in {'incomplete', 'duplicate_claims', 'unsupported_quote'} else 'schema')
             counts['failed'] += 1
         finally:
             stop.set()
