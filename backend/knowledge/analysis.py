@@ -49,7 +49,7 @@ def work_key(row, config):
     return row['id'], digest(row), 'extract', digest(contract)
 
 
-def analyze(path, config, rows, *, complete=None):
+def run(path, config, rows, *, request, work_key, validate, complete=None):
     """Claim each material before calling the model and report calls separately from accepted writes."""
     complete = complete or transport.complete
     tasks = Tasks(path)
@@ -80,18 +80,11 @@ def analyze(path, config, rows, *, complete=None):
             usage, model = response.usage, response.model
             if response.finish_reason != 'stop' or response.message.get('refusal') or not isinstance(response.content, str) or not response.content.strip():
                 raise ValueError('incomplete')
-            # Reject the entire response if any claim fails. Partial results must not become cache hits.
-            parsed = Candidates.model_validate(parse_json_object(response.content))
-            if len({c.conclusion.strip() for c in parsed.claims}) != len(parsed.claims):
-                raise ValueError('duplicate_claims')
-            if any(c.quote not in row['content'] or not c.conclusion.strip() or not c.quote.strip() for c in parsed.claims):
-                raise ValueError('unsupported_quote')
-            result = {'source': row, 'claims': [dict(id=digest([key, i, c.model_dump()]), **c.model_dump())
-                       for i, c in enumerate(parsed.claims)], 'version': 1}
+            result = validate(response.content, row, key)
         except (ValueError, transport.LLMError) as exc:
             # Never persist upstream bodies, credentials, or arbitrary exception strings.
             error = exc.category if isinstance(exc, transport.LLMError) else (
-                str(exc) if str(exc) in {'incomplete', 'duplicate_claims', 'unsupported_quote'} else 'schema')
+                str(exc) if str(exc) in {'incomplete', 'duplicate_claims', 'unsupported_quote', 'claim_ids', 'decision_semantics'} else 'schema')
             counts['failed'] += 1
         finally:
             stop.set()
@@ -102,6 +95,21 @@ def analyze(path, config, rows, *, complete=None):
         else:
             counts['discarded'] += 1
     return counts
+
+
+def analyze(path, config, rows, *, complete=None):
+    """Extract claims using the common leased stage executor."""
+    def validate(content, row, key):
+        # Reject the entire response if any claim fails. Partial results must not become cache hits.
+        parsed = Candidates.model_validate(parse_json_object(content))
+        if len({c.conclusion.strip() for c in parsed.claims}) != len(parsed.claims):
+            raise ValueError('duplicate_claims')
+        if any(c.quote not in row['content'] or not c.conclusion.strip() or not c.quote.strip() for c in parsed.claims):
+            raise ValueError('unsupported_quote')
+        result = {'source': row, 'claims': [dict(id=digest([key, i, c.model_dump()]), **c.model_dump())
+                   for i, c in enumerate(parsed.claims)], 'version': 1}
+        return result
+    return run(path, config, rows, request=request, work_key=work_key, validate=validate, complete=complete)
 
 
 def current(path, config, rows):
