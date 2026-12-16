@@ -22,18 +22,23 @@ def model_metadata(model: str, endpoint: str, provider: str | None = None) -> di
 
 def bootstrap(supplier: PhoenixPromptSupplier, *, provider: str | None = None) -> list[dict]:
     """Deployment owns first-install seeding; never open the application database."""
-    from backend.prompts.loader import validate_contract
-
     model = settings.openai_model
     names = list(json.loads(CATALOG.read_text()))
     metadata = model_metadata(model, settings.openai_base_url, provider)
     results = initialize(supplier, names, publish=True, model=metadata)
+    validate_releases(supplier, names)
+    return results
+
+
+def validate_releases(supplier: PhoenixPromptSupplier, names: list[str]) -> None:
+    """Read production contracts without creating versions or moving tags."""
+    from backend.prompts.loader import validate_contract
+
     for name in names:
         try:
             validate_contract(supplier.fetch(name, tag='production'), published(name))
         except PromptError as exc:
             raise PromptError(name + ':' + exc.category) from None
-    return results
 
 
 def registry_model() -> dict:
@@ -103,7 +108,7 @@ def sync_model(supplier: PhoenixPromptSupplier, names: list[str], model: dict) -
 
 def main():
     parser = argparse.ArgumentParser(description='Explicit Phoenix prompt initialization; existing prompts are never overwritten.')
-    parser.add_argument('operation', choices=['bootstrap', 'initialize', 'publish', 'export', 'sync-model'])
+    parser.add_argument('operation', choices=['check', 'bootstrap', 'initialize', 'publish', 'export', 'sync-model'])
     parser.add_argument('--name', choices=list(json.loads(CATALOG.read_text())))
     parser.add_argument('--version')
     parser.add_argument('--model-provider', choices=['OPENAI', 'DEEPSEEK'], help='Explicit provider metadata for bootstrap with a custom endpoint')
@@ -113,6 +118,16 @@ def main():
     supplier = PhoenixPromptSupplier(settings.phoenix_registry_url, settings.phoenix_registry_key, settings.prompt_timeout)
     if args.model_provider and args.operation != 'bootstrap':
         parser.error('--model-provider is only supported with bootstrap')
+    if args.operation == 'check':
+        if args.name or args.version or args.publish_new or args.output:
+            parser.error('check validates the complete published catalog')
+        try:
+            validate_releases(supplier, list(json.loads(CATALOG.read_text())))
+        except PromptError as exc:
+            if exc.category.endswith(':not_found'):
+                raise SystemExit(3) from None
+            parser.error(str(exc))
+        return
     if args.operation == 'bootstrap':
         if args.name or args.version:
             parser.error('bootstrap validates the complete published catalog')

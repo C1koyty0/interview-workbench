@@ -28,7 +28,7 @@ python3 -m venv .venv
 ./start.sh
 ```
 
-启动器先等待 Phoenix 健康，再运行 Compose 的一次性 `prompt-init` 服务。初始化与契约校验成功后启动 FastAPI 和 Vite；初始化失败会停止启动并显示原因；没有模型配置本身不会阻止默认初始化。
+启动器等待本地 Phoenix 健康后，通过虚拟环境执行 `backend.prompts.registry check`，只读校验全部 production 提示词。校验通过时跳过镜像构建与初始化。仅当查询返回未找到（退出码 3）时，才构建并运行 Compose 的一次性 `prompt-init` 服务，补齐缺失模板。已有版本缺少发布标签时仍会报错，不自动发布。初始化与契约校验成功后启动 FastAPI 和 Vite；初始化失败会停止启动并显示原因；没有模型配置本身不会阻止默认初始化。
 
 - 前端：`http://localhost:5173`
 - 后端健康检查：`http://localhost:8000/api/health`
