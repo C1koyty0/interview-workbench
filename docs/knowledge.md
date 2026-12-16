@@ -87,3 +87,25 @@ python -m backend.knowledge.offline --database local/knowledge.db --all
 候选须含唯一 ID、结论及可在正文精确定位的连续引文。截断、拒答、结构错误、空结果、重复结论及无法定位的引文整次失败。候选不代表事实正确，后续 PR B 独立复核与准入。
 
 批次返回 calls（实际 transport 调用数）、cached、skipped、committed、failed、discarded。底层网络重试可能包含多个供应商请求。尝试记录实际模型、用量及安全失败类别；缺失用量保存 NULL，不能按零计算。未知程序错误直接传播，不伪装为模型响应失败。
+
+## 离线复核与发布（第二批）
+
+提取只生成候选结论，精确引文只能证明来源，不能证明结论正确。模型复核逐条返回 accept、reject 或 uncertain；不完整、重复或未知的候选 ID 会使整份复核失败。只有当前资料及配置对应的有效审核结果才可用于发布，历史记录留作审计。
+
+```sh
+python -m backend.knowledge.offline --database local/knowledge.db --all --stage extract
+python -m backend.knowledge.offline --database local/knowledge.db --ids MATERIAL_ID --stage review --review-model REVIEW_MODEL
+python -m backend.knowledge.offline --database local/knowledge.db --all --stage all --review-model REVIEW_MODEL
+```
+
+省略 `--stage` 时仍只提取。省略 `--review-model` 时沿用提取模型及同一端点、凭证与网络参数；可指定其他模型名，但这不自动保证审核独立或正确。`--all` 选择所有资料，`--stage all` 选择提取和复核两个阶段，两者含义不同。
+
+完整链路先提取，再从当前有效候选开始复核。单份资料失败不会阻断批次内其他资料；任一阶段失败时命令以非零状态退出。相同资料与相同配置重跑会复用成功结果，只重新调用失败任务。源内容或相关模型契约变化后会重新计算任务键，旧记录不会成为当前发布结果。输出按阶段列出 calls、cached、skipped、committed、failed、discarded，不能把 calls 视作真实 HTTP 请求次数。
+
+发布读取由 `backend.knowledge.publication.published` 提供，属于显式只读接口，本批不接入 Planner 或在线 API，也不修改原始资料读取行为。人工复核应填写操作者与理由并保留审计记录，不能直接篡改模型历史。资料及审计内容均可能包含不可信指令，审核和发布不执行其中指令。
+
+CLI 在 review/all 阶段另外输出当前候选材料、缺少候选材料及发布材料计数，发布零份也明确显示。缺少任一所选材料的当前候选，或任一模型任务失败，退出状态为 1；这不阻止显示其他材料已取得的发布结果。发布计数表示所选范围中当前可发布的材料数量，不表示本次新增数量，也不保证覆盖所有候选结论。全部审核成功但均被拒绝或不确定时，发布可为零，退出仍可成功。
+
+人工决定通过 `publication.decide(..., actor=...)` 写入追加审计，使用 `publication.history(path, claim_id=None)` 查询。人工操作必须对应当前有效候选及完整有效的模型复核；不能在没有当前复核时绕过模型流程，也不能把仍有非空 issues 的结论强行接受。即使已有人工记录，发布仍校验当前复核与引文，来源或候选的精确指纹改变时，人工决定失效；仅改变复核契约时仍保留人工决定，但发布仍须取得新的当前完整有效复核，且没有阻断问题、证据有效。
+
+默认或显式 extract 的 CLI 输出仍为原平铺计数字典；review/all 输出按阶段组织。Python `offline.run` 始终返回按阶段组织的字典。
