@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,7 +38,11 @@ def read(path: Path, ids: list[str] | None = None) -> list[dict]:
     return _query(path, details=True, ids=ids)
 
 
-def replace_all(database: Path, rows: list["Material"]) -> None:
+class ImportConflict(ValueError):
+    """Reject unsafe replacement while holding the database write lock."""
+
+
+def replace_all(database: Path, rows: list["Material"], *, allow_replace: bool = True, validate: Callable[[list[dict]], None] | None = None) -> None:
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -46,6 +51,16 @@ def replace_all(database: Path, rows: list["Material"]) -> None:
             source TEXT, page_start INTEGER, page_end INTEGER)""")
         db.execute("""CREATE TABLE IF NOT EXISTS edits(
             id TEXT PRIMARY KEY, name TEXT, domain TEXT, summary TEXT, hidden INTEGER)""")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_jobs'").fetchone():
+            if db.execute("SELECT 1 FROM knowledge_jobs WHERE state='running' LIMIT 1").fetchone():
+                raise ImportConflict("知识库有运行中的整理任务，请等待完成后导入")
+        if not allow_replace and db.execute("SELECT 1 FROM points LIMIT 1").fetchone():
+            raise ImportConflict("知识库已有材料，请显式设置 replace=true 确认全量替换")
         db.execute("DELETE FROM points")
         db.executemany("""INSERT INTO points (id,name,domain,summary,content,source,page_start,page_end)
                           VALUES (:id,:name,:domain,:summary,:content,:source,:page_start,:page_end)""", rows)
+        if validate is not None:
+            db.row_factory = sqlite3.Row
+            visible = [dict(row) for row in db.execute(
+                "SELECT p.* FROM points p LEFT JOIN edits e USING(id) WHERE coalesce(e.hidden,0)=0")]
+            validate(visible)

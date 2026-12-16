@@ -1,15 +1,11 @@
-"""Query materials, apply curated topic mappings, and import PDF directories."""
+"""Query materials and apply curated topic mappings."""
 
 
 import json
-from collections.abc import Iterator
-from functools import partial
 from pathlib import Path
-from typing import BinaryIO
 
 from backend.knowledge import store as knowledge_store
 from backend.config import settings
-from backend.knowledge.pdf import import_pdfs
 
 
 def catalog() -> list[dict]:
@@ -28,6 +24,11 @@ def raw_library() -> list[dict]:
     if path is None:
         return []
     rows = knowledge_store.read(path)
+    return merge_topics(rows, path)
+
+
+def merge_topics(rows: list[dict], path: Path) -> list[dict]:
+    """Validate curated references and combine their visible source materials."""
     if not path.with_suffix('.topics.json').is_file():
         return rows
     topics = json.loads(path.with_suffix('.topics.json').read_text(encoding='utf-8'))
@@ -50,14 +51,3 @@ def raw_library() -> list[dict]:
                        'content': '\n\n'.join(row['content'] for row in sources),
                        'sources': [{k: row[k] for k in ('source', 'page_start', 'page_end')} for row in sources]})
     return merged + list(remaining.values())
-
-
-def _directory_sources(directory: Path) -> Iterator[tuple[str, BinaryIO]]:
-    for path in sorted(directory.iterdir()):
-        if path.suffix.lower() == ".pdf" and path.is_file():
-            with path.open("rb") as stream:
-                yield path.name, stream
-
-
-def build(directory: Path, database: Path) -> int:
-    return import_pdfs(_directory_sources(directory), partial(knowledge_store.replace_all, database))

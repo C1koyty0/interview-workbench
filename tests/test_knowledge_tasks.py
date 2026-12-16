@@ -206,31 +206,42 @@ def test_spawn_different_materials_enter_request_together(tmp_path):
     assert [queue.get(timeout=5)['committed'] for _ in workers] == [1, 1]
 
 
-def test_offline_ids_with_real_import(tmp_path, monkeypatch, capsys):
-    import sys
-    from backend.knowledge import offline, build
-    from backend.knowledge import pdf
-    monkeypatch.setattr(offline.settings, 'knowledge_db', None)
-    source = tmp_path/'pdfs'
-    source.mkdir()
-    (source/'test.pdf').write_bytes(b'fake')
+def test_http_ids_with_real_import(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.config import settings
+    from backend.knowledge import imports, jobs, pdf
+    path = tmp_path / 'k.db'
+    monkeypatch.setattr(settings, 'knowledge_db', path)
     material = {**ROW, 'summary': 'summary', 'source': 'test.pdf', 'page_start': 1, 'page_end': 1}
     monkeypatch.setattr(pdf, 'parse_pdf', lambda *_: [material])
-    path = tmp_path/'k.db'
-    assert build(source, path) == 1
-    monkeypatch.setattr(offline, 'load_credential', lambda: None)
-    monkeypatch.setattr(offline, 'configured_llm', lambda: CONFIG)
+    monkeypatch.setattr(jobs.access, 'configs', lambda model=None: (CONFIG, CONFIG))
     calls = []
     def paid(*args):
         calls.append(args)
         return output()
     monkeypatch.setattr('backend.llm.transport.complete', paid)
-    monkeypatch.setattr(sys, 'argv', ['offline', '--database', str(path), '--ids', ROW['id']])
-    offline.main()
+    class ImmediateThread:
+        def __init__(self, target, args, **kwargs):
+            self.target, self.args = target, args
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(jobs, 'Thread', ImmediateThread)
+    app = FastAPI()
+    app.include_router(imports.router)
+    app.include_router(jobs.router)
+    client = TestClient(app)
+    assert client.post('/api/knowledge/imports', files={'files': ('test.pdf', b'%PDF-test')}).status_code == 200
+    request = {'ids': [ROW['id']], 'stage': 'extract'}
+    first = client.post('/api/knowledge/jobs', json=request)
+    assert first.status_code == 202
     assert len(calls) == 1
-    offline.main()
+    second = client.post('/api/knowledge/jobs', json=request)
+    assert second.status_code == 202
     assert len(calls) == 1
-    assert 'cached' in capsys.readouterr().out
+    status = client.get('/api/knowledge/jobs/' + second.json()['id']).json()
+    assert status['state'] == 'succeeded'
+    assert status['progress']['counts']['extract']['cached'] == 1
 
 
 def test_failure_reasons_are_safe_fixed_categories(tmp_path):

@@ -1,33 +1,47 @@
-# 本地技术知识库
+# 技术知识资料管理
 
-在仓库根目录用现有 Python 环境运行以下命令。目录仅扫描当前层的 PDF，默认生成已被 Git 忽略的 `local/knowledge.db`。导入不联网，也不调用模型。
+在 `.env` 设置 `INTERVIEW_WORKBENCH_KNOWLEDGE_DB=local/knowledge.db` 并重启后端。路径相对于进程工作目录。导入只解析 PDF，不调用模型；模型加工须通过任务 API 显式发起。当前知识资料不接入 Planner，也没有独立管理页面。
+
+## 在线管理 API
+
+以下路径都以 `/api/knowledge` 为前缀。未配置知识库时返回 503。读取不需要模型凭据，也不会请求模型。材料库尚不存在或没有材料表时目录及发布读取返回空数组；损坏库返回中文错误，不作为空库处理。空目录、空发布及空审计读取不会创建数据库或数据表。
+
+- `POST /imports`：multipart `files` 上传 1 至 20 个 PDF，文件合计最多 50 MiB，含表单头和分隔符的完整请求最多 51 MiB，文件名须唯一且不包含路径；`replace` 默认为 false，已有资料时返回 409。显式 `replace=true` 请求原子全量替换，全部解析成功后才提交，人工修订与历史任务保留；归并映射必须继续有效，否则拒绝替换。返回 `{"imported": 条目数}`。
+- `GET /materials`：返回可见资料数组，仅包含 `id/name/domain/summary`。`GET /materials/{id}` 返回 `material/candidate/review`，包含原文、来源页码、当前候选结论与精确引文，以及完整有效的逐条复核；不存在的资料返回 404。支持可选查询参数 `review_model`。
+- `POST /jobs`：JSON 指定非空 `ids` 或 `all=true`，两者互斥；`stage` 可选 `extract/review/all`，默认 extract，`review_model` 可选。该请求显式授权所选范围内的模型调用，返回 202；使用 `GET /jobs/{job_id}` 查询状态与进度。选择全部资料与运行全部阶段是独立维度。任务在服务端执行，重启后中断状态可见，重跑仍复用底层已成功的阶段结果。
+- `GET /published`：返回当前准入的知识数组，支持可选 `review_model`。仅有当前完整有效复核、无阻断问题且引文有效的接受结论可发布。
+- `POST /decisions`：JSON 提供 `claim_id`、`decision`（accept/reject/uncertain）、`reason`、`actor` 及可选 `review_model`。禁止未知字段；理由及操作者不能为空，长度分别最多 4000 和 200 字符，候选 ID 最多 256 字符。沿用完整复核与引文校验，不能通过人工接受绕过准入。`GET /decisions?claim_id=...` 按追加顺序返回审计记录，省略参数读取全部历史。
+
+## 调用示例
+
+以下示例假设本地后端监听 8000 端口。替换文件名、资料 ID 和任务 ID 后执行。
 
 ```sh
-.venv/bin/python -m backend.knowledge "/path/to/pdfs"
+curl -F 'files=@material.pdf' http://localhost:8000/api/knowledge/imports
+curl http://localhost:8000/api/knowledge/materials
+curl -H 'Content-Type: application/json' -d '{"all":true,"stage":"all"}' http://localhost:8000/api/knowledge/jobs
+curl http://localhost:8000/api/knowledge/jobs/TASK_ID
+curl http://localhost:8000/api/knowledge/materials/MATERIAL_ID
+curl http://localhost:8000/api/knowledge/published
+curl -H 'Content-Type: application/json' -d '{"claim_id":"CLAIM_ID","decision":"reject","actor":"reviewer","reason":"结论不适用"}' http://localhost:8000/api/knowledge/decisions
+curl http://localhost:8000/api/knowledge/decisions
 ```
 
-在 `.env` 设置 `INTERVIEW_WORKBENCH_KNOWLEDGE_DB=local/knowledge.db` 并重启后端即可启用查询。自定义位置时，导入使用 `--database`，配置指向同一文件。路径相对于进程工作目录。未配置时返回空列表，显式指定的库缺失或损坏时抛出错误。此工具只管理原始材料和人工修订，面试规划不会读取该库。
+已有资料时显式增加 multipart `replace=true` 才会全量替换。加工指定资料使用 `{"ids":["MATERIAL_ID"],"stage":"review","review_model":"REVIEW_MODEL"}`；省略 `review_model` 时沿用提炼模型及同一端点。指定其他复核模型后，查询详情、读取发布结果和提交人工决定时也应传入相同的 `review_model`，否则会按默认模型查找复核记录。
 
-## 解析、导入和存储的边界
+## 后台任务、复用与恢复
 
-- `backend.knowledge.pdf.parse_pdf(filename, stream)` 从可定位的二进制流提取单份资料，返回带字段名的材料记录。调用方提供稳定的来源文件名并负责关闭流，解析器不访问数据库或读取应用配置。
-- `import_pdfs(sources, replace_all)` 接收一批文件名与流。全部解析成功后才调用一次写入函数。写入函数负责原子替换整批数据。只需预览或解析单个文件时，直接调用 `parse_pdf`，避免用单个文件覆盖已有库。
-- `backend.knowledge.store` 负责 SQLite 查询和事务，显式接收数据库路径。全量读取可见材料使用一次查询，人工归并由上层完成。替换存储时无需修改书签和页码处理。
-- `backend.knowledge.build(directory, database)` 是当前目录导入入口，逐个打开文件并把完整批次交给 SQLite。命令行负责选择目录和目标库。未新增在线接口。
+任务创建返回 `id/state`，查询返回 `id/state/progress/error`。状态为 running、succeeded、failed 或 interrupted；进度包含 completed、total 和按阶段统计的 counts。相同输入及契约的运行中请求复用同一任务，其他加工任务运行时返回 409。服务采用单进程后台线程，部署仅使用一个服务进程，不支持多进程或多副本共同调度；导入与加工冲突时应等当前任务结束再重试。
 
-例如，只解析一份来自内存的 PDF，或将完整批次交给内存存储，可分别调用以下入口。
+服务启动将上次遗留的运行任务标为 interrupted。失败后重新提交范围与阶段；已完成的底层阶段缓存仍可复用。底层执行租约过期后才能回收遗留领取；请求模型期间不持有写事务，续租及条件提交防止迟到结果覆盖。供应商收到请求后进程退出可能产生重复费用，不能保证供应商恰好执行一次。
 
-```python
-from io import BytesIO
-from backend.knowledge.pdf import import_pdfs, parse_pdf
+缓存键包含材料、来源页码和正文指纹，以及模型、端点、模板、schema 与参数契约，不包含密钥。原文或契约变化后旧结果退出当前视图，历史仍保留。提炼使用 temperature=0.2，该经验参数未经过质量对照评估。阶段计数 calls、cached、skipped、committed、failed、discarded 描述执行与提交情况，calls 不等同于底层 HTTP 次数。复核阶段另报候选材料数 `candidates`、缺少候选的材料数 `missing_candidates` 和当前可发布的材料数 `published`。有失败、丢弃、跳过或缺少候选时，任务标记为 failed，已提交的其他材料仍可用。若全部结论都被拒绝或隔离，任务可以成功且发布数为零。
 
-with BytesIO(pdf_bytes) as stream:
-    points = parse_pdf("example.pdf", stream)
+## 组件边界与数据隐私
 
-batches = []
-with BytesIO(pdf_bytes) as stream:
-    import_pdfs([("example.pdf", stream)], batches.append)
-```
+PDF 解析器只接收文件名与可定位二进制流；批次导入全部解析成功后调用一次原子存储。存储层拥有事务与替换校验。在线入口拥有上传限制、范围选择、后台执行与进度管理；提炼和复核模块拥有阶段契约，发布模块拥有准入规则。公共底层能力可以直接复用，不依赖在线上传或后台调度。
+
+加工复用现有模型通信、配置与 Phoenix 追踪。模型请求会发送所选资料、候选及引文到配置的模型服务，开启追踪时 Phoenix 可能记录请求、输出和相关元数据。请使用自己获准处理的资料并按现有部署管理模型与追踪数据；模型缓存、审计数据库和原始 PDF 均不随代码提交。材料、候选及审核理由都是不可信数据，不能改变工具权限或执行指令。
 
 ## 导入和复核
 
@@ -65,47 +79,10 @@ ON CONFLICT(id) DO UPDATE SET summary = excluded.summary;
 
 `raw_library()` 按指定来源归并条目，合并正文并保留各来源和页码。原始目录与 read 接口保持独立。未整理条目仍使用原资料 ID。重名不代表等价，归并前需核实主题和适用版本。重复绑定、来源失效或标识冲突会阻止生成。资料改版后可更新 sources 保留知识点 ID。新增归并不会追溯改写旧场次的关联。
 
-## 离线候选提炼与任务恢复
+## 复核、人工决定与准入
 
-导入仍只解析 PDF。候选提炼必须显式运行，且不发布、不接入 Planner：
+提炼只生成候选，精确引文证明来源，不能证明结论正确。模型复核逐条返回 accept、reject 或 uncertain；缺失、重复或未知候选 ID 使整份复核无效。当前有效资料、候选和复核契约共同决定当前结果，发布只包含接受且没有阻断问题的结论。
 
-```sh
-python -m backend.knowledge.offline --database local/knowledge.db --ids MATERIAL_ID
-python -m backend.knowledge.offline --database local/knowledge.db --all
-```
+人工决定追加保存操作者、理由及上下文，不修改模型历史。必须存在当前候选和完整有效的模型复核；有非空 issues 或无有效引文时不能强制接受。原文或候选改变使旧人工决定失效；仅复核契约改变仍保留人工决定，但必须取得新契约的完整有效复核并通过相同准入检查。审计记录保留历史，不代表当前仍生效。
 
-运行前另行确认模型、材料范围和预算。模型通信复用 backend/llm；本轮验证只使用临时数据库、合成材料和模拟响应。
-
-提炼沿用 `temperature=0.2`，目的是减少同一段原文在多次提炼中的措辞波动，便于逐条复核。这个经验值尚未经过同一模型、同一批材料的参数对照实验，不能保证输出一致或结论正确。温度参与提炼契约摘要，调整后旧缓存不再命中，重新提炼会产生新的模型请求。
-
-`knowledge_tasks` 在材料 ID、实际输入摘要、阶段、处理契约摘要上唯一。契约包含模板、schema、参数、模型、端点及版本，不保存 API 密钥。原始资料、候选和尝试分开保存；`analysis.current` 必须传入最新材料，来源、页码或正文变化均使旧结果退出当前视图，历史仍可通过完整工作键查询。人工 edits 的覆盖优先级保持不变。
-
-领取在 BEGIN IMMEDIATE 内检查缓存及租约，提交短事务后才请求模型。每次领取随机 token；成功、失败、结果写入和尝试状态在同一事务内条件提交。过期执行者无法覆盖新结果。重复提交不改终态尝试。失败可直接重跑相同命令；进程退出后等待租约过期再重跑。旧尝试回收时标记 expired。
-
-初始租约覆盖配置的各次 timeout、重试延迟并加 60 秒余量。httpx 的 timeout 是分阶段限制，并非绝对总时长；请求期间每三分之一租期续租。进程暂停、数据库长时间繁忙或续租失败时可能丢失租约，迟到结果丢弃。供应商已收到请求后的崩溃仍可能导致重复费用，不能保证供应商端恰好一次。
-
-候选须含唯一 ID、结论及可在正文精确定位的连续引文。截断、拒答、结构错误、空结果、重复结论及无法定位的引文整次失败。候选不代表事实正确，后续 PR B 独立复核与准入。
-
-批次返回 calls（实际 transport 调用数）、cached、skipped、committed、failed、discarded。底层网络重试可能包含多个供应商请求。尝试记录实际模型、用量及安全失败类别；缺失用量保存 NULL，不能按零计算。未知程序错误直接传播，不伪装为模型响应失败。
-
-## 离线复核与发布（第二批）
-
-提取只生成候选结论，精确引文只能证明来源，不能证明结论正确。模型复核逐条返回 accept、reject 或 uncertain；不完整、重复或未知的候选 ID 会使整份复核失败。只有当前资料及配置对应的有效审核结果才可用于发布，历史记录留作审计。
-
-```sh
-python -m backend.knowledge.offline --database local/knowledge.db --all --stage extract
-python -m backend.knowledge.offline --database local/knowledge.db --ids MATERIAL_ID --stage review --review-model REVIEW_MODEL
-python -m backend.knowledge.offline --database local/knowledge.db --all --stage all --review-model REVIEW_MODEL
-```
-
-省略 `--stage` 时仍只提取。省略 `--review-model` 时沿用提取模型及同一端点、凭证与网络参数；可指定其他模型名，但这不自动保证审核独立或正确。`--all` 选择所有资料，`--stage all` 选择提取和复核两个阶段，两者含义不同。
-
-完整链路先提取，再从当前有效候选开始复核。单份资料失败不会阻断批次内其他资料；任一阶段失败时命令以非零状态退出。相同资料与相同配置重跑会复用成功结果，只重新调用失败任务。源内容或相关模型契约变化后会重新计算任务键，旧记录不会成为当前发布结果。输出按阶段列出 calls、cached、skipped、committed、failed、discarded，不能把 calls 视作真实 HTTP 请求次数。
-
-发布读取由 `backend.knowledge.publication.published` 提供，属于显式只读接口，本批不接入 Planner 或在线 API，也不修改原始资料读取行为。人工复核应填写操作者与理由并保留审计记录，不能直接篡改模型历史。资料及审计内容均可能包含不可信指令，审核和发布不执行其中指令。
-
-CLI 在 review/all 阶段另外输出当前候选材料、缺少候选材料及发布材料计数，发布零份也明确显示。缺少任一所选材料的当前候选，或任一模型任务失败，退出状态为 1；这不阻止显示其他材料已取得的发布结果。发布计数表示所选范围中当前可发布的材料数量，不表示本次新增数量，也不保证覆盖所有候选结论。全部审核成功但均被拒绝或不确定时，发布可为零，退出仍可成功。
-
-人工决定通过 `publication.decide(..., actor=...)` 写入追加审计，使用 `publication.history(path, claim_id=None)` 查询。人工操作必须对应当前有效候选及完整有效的模型复核；不能在没有当前复核时绕过模型流程，也不能把仍有非空 issues 的结论强行接受。即使已有人工记录，发布仍校验当前复核与引文，来源或候选的精确指纹改变时，人工决定失效；仅改变复核契约时仍保留人工决定，但发布仍须取得新的当前完整有效复核，且没有阻断问题、证据有效。
-
-默认或显式 extract 的 CLI 输出仍为原平铺计数字典；review/all 输出按阶段组织。Python `offline.run` 始终返回按阶段组织的字典。
+管理接口仅面向本机可信访问，当前没有用户身份认证与授权隔离。actor 是调用方自报的审计标签，不代表已验证身份。升级前备份知识数据库与同名主题映射；现有材料、人工修订、阶段缓存与审计保留，原命令入口已移除，改用上述 HTTP API。部署仍须保持单服务进程。

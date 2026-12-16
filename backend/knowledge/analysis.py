@@ -1,4 +1,4 @@
-"""Extract source-backed candidates offline, without publishing them.
+"""Extract source-backed candidates explicitly, without publishing them.
 
 Each material is a separate unit of work. A lease limits concurrent requests,
 while a conditional commit prevents a late response from replacing a newer one.
@@ -10,7 +10,7 @@ from threading import Event, Thread
 from pydantic import BaseModel, ConfigDict, Field
 from backend.llm import transport
 from backend.llm.structured_output import parse_json_object
-from .tasks import Tasks, digest
+from .tasks import TaskHistory, Tasks, digest
 
 
 class Claim(BaseModel):
@@ -114,5 +114,5 @@ def analyze(path, config, rows, *, complete=None):
 
 def current(path, config, rows):
     """Pass the latest source rows to exclude superseded results without deleting their history."""
-    tasks = Tasks(path)
+    tasks = TaskHistory(path)
     return [result for row in rows if (result := tasks.history(work_key(row, config))) is not None]

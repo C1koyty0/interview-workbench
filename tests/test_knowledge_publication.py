@@ -7,13 +7,14 @@ def setup(monkeypatch):
     candidate = {'source': {'id': 's', 'name': 'name', 'domain': 'db', 'content': 'source secret'}, 'claims': [{'id': 'a', 'conclusion': 'safe conclusion', 'quote': 'source'}, {'id': 'b', 'conclusion': 'rejected', 'quote': 'secret'}]}
     monkeypatch.setattr(publication.analysis, 'current', lambda *args: [candidate])
     monkeypatch.setattr(publication.review, 'work_key', lambda c, cfg: (c['source']['id'], 'h', 'review', cfg.model))
-    monkeypatch.setattr(publication.Tasks, 'history', lambda *args: {'origin': 'model', 'decisions': [{'id': 'a', 'decision': 'accept', 'reason': 'verified', 'issues': []}, {'id': 'b', 'decision': 'reject', 'reason': 'incorrect', 'issues': []}]})
+    monkeypatch.setattr(publication.TaskHistory, 'history', lambda *args: {'origin': 'model', 'decisions': [{'id': 'a', 'decision': 'accept', 'reason': 'verified', 'issues': []}, {'id': 'b', 'decision': 'reject', 'reason': 'incorrect', 'issues': []}]})
     return candidate
 
 
 def test_projection_and_human_override(tmp_path, monkeypatch):
     candidate = setup(monkeypatch)
     path = tmp_path / 'audit.db'
+    path.touch()
     cfg = SimpleNamespace(model='one')
     assert publication.published(path, cfg, cfg, [])[0]['content'] == 'safe conclusion'
     publication.decide(path, cfg, cfg, [], 'a', 'reject', 'wrong', actor='reviewer')
@@ -35,9 +36,10 @@ def test_manual_validation(tmp_path, monkeypatch):
 @pytest.mark.parametrize('record', [None, {}, {'origin': 'model', 'decisions': []}, {'origin': 'model', 'decisions': [{'id': 'a', 'decision': 'accept', 'reason': 'ok', 'issues': []}]}])
 def test_incomplete_review_blocks_manual_and_projection(tmp_path, monkeypatch, record):
     setup(monkeypatch)
-    monkeypatch.setattr(publication.Tasks, 'history', lambda *args: record)
+    monkeypatch.setattr(publication.TaskHistory, 'history', lambda *args: record)
     cfg = SimpleNamespace(model='one')
     path = tmp_path / 'audit.db'
+    path.touch()
     assert publication.published(path, cfg, cfg, []) == []
     with pytest.raises(ValueError, match='complete review'):
         publication.decide(path, cfg, cfg, [], 'a', 'accept', 'why', actor='me')
@@ -46,16 +48,17 @@ def test_incomplete_review_blocks_manual_and_projection(tmp_path, monkeypatch, r
 def test_issues_block_manual_accept_and_history(tmp_path, monkeypatch):
     setup(monkeypatch)
     record = {'origin': 'model', 'decisions': [{'id': 'a', 'decision': 'accept', 'reason': 'ok', 'issues': ['scope']}, {'id': 'b', 'decision': 'uncertain', 'reason': 'check', 'issues': []}]}
-    monkeypatch.setattr(publication.Tasks, 'history', lambda *args: record)
+    monkeypatch.setattr(publication.TaskHistory, 'history', lambda *args: record)
     cfg = SimpleNamespace(model='one')
     path = tmp_path / 'audit.db'
+    path.touch()
     with pytest.raises(ValueError, match='unresolved'):
         publication.decide(path, cfg, cfg, [], 'a', 'accept', 'why', actor='me')
     publication.decide(path, cfg, cfg, [], 'b', 'accept', 'checked', actor='me')
     assert publication.published(path, cfg, cfg, [])[0]['content'] == 'rejected'
     audit = publication.history(path, 'b')
     assert audit[0]['actor'] == 'me' and audit[0]['review_context'] and audit[0]['created']
-    monkeypatch.setattr(publication.Tasks, 'history', lambda *args: None)
+    monkeypatch.setattr(publication.TaskHistory, 'history', lambda *args: None)
     assert publication.published(path, cfg, cfg, []) == []
 
 
@@ -63,6 +66,7 @@ def test_planner_list_and_read_receive_only_published_fields(tmp_path, monkeypat
     from backend.interview.planner_tools import Materials, Search, Read, list_materials, _read
     setup(monkeypatch)
     cfg = SimpleNamespace(model='one')
+    (tmp_path / 'audit.db').touch()
     rows = publication.published(tmp_path / 'audit.db', cfg, cfg, [])
     # Feed the projection into a synthetic Planner snapshot without production wiring.
     materials = Materials(catalog={'knowledge': [{k: row[k] for k in ('id', 'name', 'domain', 'summary')} for row in rows], 'profile': []}, records={'k1': rows[0]})
@@ -78,6 +82,7 @@ def test_history_survives_contract_change_and_missing_current(tmp_path, monkeypa
     setup(monkeypatch)
     cfg = SimpleNamespace(model='one')
     path = tmp_path / 'audit.db'
+    path.touch()
     publication.decide(path, cfg, cfg, [], 'a', 'reject', 'checked', actor='human')
     audit = publication.history(path)
     assert publication.published(path, cfg, SimpleNamespace(model='two'), []) == []
@@ -98,6 +103,7 @@ def test_corrupt_review_does_not_hide_other_materials(tmp_path, monkeypatch):
         if key[0] == 's':
             raise json.JSONDecodeError('bad', '{', 0)
         return record
-    monkeypatch.setattr(publication.Tasks, 'history', history)
+    monkeypatch.setattr(publication.TaskHistory, 'history', history)
     cfg = SimpleNamespace(model='one')
+    (tmp_path / 'audit.db').touch()
     assert [row['id'] for row in publication.published(tmp_path / 'audit.db', cfg, cfg, [])] == ['other']
