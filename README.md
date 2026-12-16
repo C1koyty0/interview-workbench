@@ -2,11 +2,11 @@
 
 围绕简历准备、面试和复盘的本地工作台。上传简历后，系统生成深挖分析与优化建议，准备内部面试计划，进行限时文字面试，并保存对话、主问题点评及维度评价。
 
-项目使用 Python/FastAPI、SQLite、Vue 3 和 Phoenix。入口包括“简历分析”“模拟面试”“设置”，默认打开模拟面试。
+项目使用 Python/FastAPI、SQLite、Vue 3 和 Phoenix。入口包括“简历分析”“模拟面试”“知识库”“设置”，默认打开模拟面试。
 
 - 仓库：[C1koyty0/interview-workbench](https://github.com/C1koyty0/interview-workbench)。
 - 界面：[桌面](docs/screenshots/interview-focused-desktop.png)、[手机](docs/screenshots/interview-focused-mobile-390.png)。
-- 设计：[项目职责](docs/design.md)、[知识资料管理 API](docs/knowledge.md)、[模拟面试架构](docs/ai-interview-design.md)、[面试 Agent](docs/interview-agent/README.md)。
+- 设计：[项目职责](docs/design.md)、[知识资料管理](docs/knowledge.md)、[模拟面试架构](docs/ai-interview-design.md)、[面试 Agent](docs/interview-agent/README.md)。
 
 ## 首次安装与启动
 
@@ -148,6 +148,12 @@ mkdir -p local/prompt-iterations
 
 流程与接口见 [计划设计](docs/ai-interview/plan.md)、[会话设计](docs/ai-interview/session.md)、[点评设计](docs/ai-interview/review.md)；真实模型质量、延迟与成本仍需独立测评。
 
+## 知识库管理
+
+在 `.env` 设置 `INTERVIEW_WORKBENCH_KNOWLEDGE_DB=local/knowledge.db` 并重启后端后，可从“知识库”导入 PDF、显式发起提炼或复核批次、提交人工决定并按领域浏览已发布知识。支持资料筛选、批次进度与审计历史，刷新页面后可恢复运行中批次的查询。
+
+PDF 导入不调用模型，已有材料须确认全量替换，不支持增量追加；加工前确认范围、阶段及模型预算。可选复核模型保存在当前浏览器。当前知识库不接入面试规划，接口及准入规则见[知识资料管理](docs/knowledge.md)。
+
 ## 配置与数据
 
 配置使用 `INTERVIEW_WORKBENCH_` 前缀，可由 `.env` 或环境变量提供。模型调用参数也可通过本地设置页保存。
@@ -164,6 +170,7 @@ mkdir -p local/prompt-iterations
 | `INTERVIEW_WORKBENCH_PHOENIX_ENABLED` | 默认开启追踪及启动器 Compose 步骤 |
 | `INTERVIEW_WORKBENCH_PHOENIX_ENDPOINT` | 默认 `http://localhost:6006/v1/traces` |
 | `INTERVIEW_WORKBENCH_INTERVIEW_PLAN_OUTPUT_MODE` | 默认 `json_object`；显式使用 `json_schema` 前需确认服务商支持 |
+| `INTERVIEW_WORKBENCH_KNOWLEDGE_DB` | 可选的知识库 SQLite 路径；未配置时知识库页面显示配置提示 |
 
 业务数据库为 `data/interviews.db`，凭据由设置页写入本地 `data/model-credential.json`，权限为 0600，API 不回显密钥。SQLite 自动升级 schema，保留已有简历、计划及面试记录。
 

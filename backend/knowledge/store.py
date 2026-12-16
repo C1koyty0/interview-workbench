@@ -42,6 +42,10 @@ class ImportConflict(ValueError):
     """Reject unsafe replacement while holding the database write lock."""
 
 
+class ReplaceRequired(ImportConflict):
+    """Require explicit confirmation before replacing existing materials."""
+
+
 def replace_all(database: Path, rows: list["Material"], *, allow_replace: bool = True, validate: Callable[[list[dict]], None] | None = None) -> None:
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database)) as db, db:
@@ -55,7 +59,7 @@ def replace_all(database: Path, rows: list["Material"], *, allow_replace: bool =
             if db.execute("SELECT 1 FROM knowledge_jobs WHERE state='running' LIMIT 1").fetchone():
                 raise ImportConflict("已有加工批次正在运行，请等待批次结束后导入")
         if not allow_replace and db.execute("SELECT 1 FROM points LIMIT 1").fetchone():
-            raise ImportConflict("知识库已有材料，请显式设置 replace=true 确认全量替换")
+            raise ReplaceRequired("知识库已有材料，请显式设置 replace=true 确认全量替换")
         db.execute("DELETE FROM points")
         db.executemany("""INSERT INTO points (id,name,domain,summary,content,source,page_start,page_end)
                           VALUES (:id,:name,:domain,:summary,:content,:source,:page_start,:page_end)""", rows)

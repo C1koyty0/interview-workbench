@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { Check, CircleHelp, Moon, RefreshCw, Settings2, Sparkles, Sun, Trash2, X } from 'lucide-vue-next'
+import { BookOpen, Check, CircleHelp, Moon, RefreshCw, Settings2, Sparkles, Sun, Trash2, X } from 'lucide-vue-next'
 import { isDark, themePreference, toggleTheme } from './shared/theme'
 import InterviewPlanPanel from './features/interview/InterviewPlanPanel.vue'
 import InterviewPage from './features/interview/InterviewPage.vue'
+import KnowledgePage from './features/knowledge/KnowledgePage.vue'
 
-type View = 'resumes' | 'interview' | 'settings'
+type View = 'resumes' | 'interview' | 'knowledge' | 'settings'
 type Resume = { id: number; filename: string; content_hash: string; status: string; error: string | null; model: string | null; created_at: string; completed_at: string | null; content?: string; analysis?: { optimization?: { summary: string; improvements: { title: string; issue: string; suggestion: string; example: string }[] }; summary?: string; points?: { title: string; evidence: string; reason: string; priority: 'high' | 'medium' | 'low'; directions: string[] }[] } | null }
 type Settings = { model: string; base_url: string; api_key_configured: boolean }
 
@@ -150,6 +151,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
       <nav aria-label="主导航">
         <button aria-label="简历分析" title="简历分析" :class="{ active: view === 'resumes' }" @click="view = 'resumes'"><Sparkles :size="18" />简历分析</button>
         <button aria-label="模拟面试" title="模拟面试" :class="{ active: view === 'interview' }" @click="view = 'interview'"><CircleHelp :size="18" />模拟面试<span v-if="interviewActive" class="nav-count">进行中</span></button>
+        <button aria-label="知识库" title="知识库" :class="{ active: view === 'knowledge' }" @click="view = 'knowledge'"><BookOpen :size="18" />知识库</button>
         <button aria-label="设置" title="设置" :class="{ active: view === 'settings' }" @click="view = 'settings'"><Settings2 :size="18" />设置</button>
       </nav>
       <div class="sidebar-foot">本地工作区</div>
@@ -160,7 +162,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
       <header class="page-header">
         <div>
           <div class="eyebrow">AI AGENT / 后端研发</div>
-          <h1>{{ { resumes: '简历分析', interview: '模拟面试', settings: '设置' }[view] }}</h1>
+          <h1>{{ { resumes: '简历分析', interview: '模拟面试', knowledge: '知识库', settings: '设置' }[view] }}</h1>
         </div>
         <div class="header-actions">
           <button class="icon-button refresh" :title="isDark ? '切换到浅色主题' : '切换到暗色主题'" :aria-label="isDark ? '切换到浅色主题' : '切换到暗色主题'" @click="toggleTheme"><Sun v-if="isDark" :size="18" /><Moon v-else :size="18" /></button>
@@ -168,6 +170,7 @@ onUnmounted(() => { if (poll) window.clearInterval(poll) })
         </div>
       </header>
       <InterviewPage v-show="view === 'interview'" @active-change="interviewActive = $event" />
+      <KnowledgePage v-if="view === 'knowledge'" />
 
       <template v-if="view === 'resumes'">
         <section class="settings-section">

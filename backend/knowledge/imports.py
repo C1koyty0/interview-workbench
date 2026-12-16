@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.knowledge.pdf import import_pdfs
 from backend.knowledge.materials import merge_topics
-from backend.knowledge.store import ImportConflict, replace_all
+from backend.knowledge.store import ImportConflict, ReplaceRequired, replace_all
 
 MAX_FILES = 20
 MAX_BYTES = 50 * 1024 * 1024
@@ -106,6 +106,8 @@ async def import_materials(path: Path, files: list[UploadFile], replace: bool = 
             lambda rows: replace_all(path, rows, allow_replace=replace, validate=validate),
         )
         return {"imported": count}
+    except ReplaceRequired as exc:
+        raise HTTPException(409, str(exc), headers={'X-Knowledge-Error': 'replace_required'}) from exc
     except ImportConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except HTTPException:

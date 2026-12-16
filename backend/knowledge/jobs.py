@@ -5,6 +5,7 @@ import logging
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from threading import Lock, Thread
@@ -148,6 +149,10 @@ def create_job(path: Path, configs: tuple[LLMConfig, LLMConfig], ids: list[str] 
         raise EmptySelection()
     with connection(path, initialize=True) as db:
         db.execute('BEGIN IMMEDIATE')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(knowledge_jobs)')}
+        for column in ('created', 'stage'):
+            if column not in columns:
+                db.execute(f'ALTER TABLE knowledge_jobs ADD COLUMN {column} TEXT')
         rows = materials.raw_library(path)
         if ids:
             mapping = {row['id']: row for row in rows}
@@ -165,7 +170,9 @@ def create_job(path: Path, configs: tuple[LLMConfig, LLMConfig], ids: list[str] 
             raise BatchConflict()
         job_id = uuid4().hex
         progress = json.dumps(dict(completed=0, total=len(rows), counts={}))
-        db.execute('INSERT INTO knowledge_jobs VALUES(?,?,?,?,NULL)', (job_id, 'running', snapshot, progress))
+        db.execute('''INSERT INTO knowledge_jobs(id,state,snapshot,progress,error,created,stage)
+                      VALUES(?,?,?,?,NULL,?,?)''',
+                   (job_id, 'running', snapshot, progress, datetime.now(timezone.utc).isoformat(), stage))
     try:
         Thread(target=worker, args=(path, job_id, configs, rows, stage), daemon=True).start()
     except Exception:
@@ -179,16 +186,53 @@ def get_job(path: Path, job_id: str) -> dict:
     if not path.is_file():
         raise UnknownJob()
     recover_jobs(path)
-    with connection(path) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_jobs'").fetchone():
             raise UnknownJob()
-        row = db.execute('SELECT state,progress,error FROM knowledge_jobs WHERE id=?', (job_id,)).fetchone()
+        row = db.execute(f'SELECT {_read_columns(db)} FROM knowledge_jobs WHERE id=?', (job_id,)).fetchone()
     if row is None:
         raise UnknownJob()
+    result = _describe_job(row)
+    if result['progress'] is None:
+        raise JobError('加工批次进度数据损坏')
+    return result
+
+
+def _read_columns(db: sqlite3.Connection) -> str:
+    """Project legacy metadata as null without migrating a read."""
+    columns = {row[1] for row in db.execute('PRAGMA table_info(knowledge_jobs)')}
+    return 'id,state,progress,error,' + ','.join(
+        name if name in columns else f'NULL AS {name}' for name in ('stage', 'created'))
+
+
+def _describe_job(row: tuple) -> dict:
+    def invalid_constant(value: str) -> None:
+        raise ValueError('invalid JSON constant')
+
+    error = row[3]
     try:
-        progress = json.loads(row[1])
-        if not isinstance(progress, dict):
+        progress = json.loads(row[2], parse_constant=invalid_constant)
+        if (not isinstance(progress, dict) or set(progress) != {'completed', 'total', 'counts'}
+                or type(progress['completed']) is not int or type(progress['total']) is not int
+                or not isinstance(progress['counts'], dict)
+                or any(not isinstance(counts, dict) or any(type(value) is not int for value in counts.values())
+                       for counts in progress['counts'].values())):
             raise ValueError()
-    except (ValueError, TypeError):
-        raise JobError('加工批次进度数据损坏') from None
-    return dict(id=job_id, state=row[0], progress=progress, error=row[2])
+    except (ValueError, TypeError, RecursionError):
+        progress = None
+        error = '加工批次进度数据损坏' + (f'；{error}' if error else '')
+    return dict(id=row[0], state=row[1], progress=progress, error=error, stage=row[4], created=row[5])
+
+
+@database_errors
+def list_jobs(path: Path) -> list[dict]:
+    """List recent batches without initializing an absent or legacy store."""
+    if not path.is_file():
+        return []
+    recover_jobs(path)
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_jobs'").fetchone():
+            return []
+        rows = db.execute(f'''SELECT {_read_columns(db)} FROM knowledge_jobs
+                              ORDER BY created DESC, rowid DESC LIMIT 20''').fetchall()
+    return [_describe_job(row) for row in rows]
