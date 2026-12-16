@@ -18,13 +18,22 @@ def read(ids: list[str]) -> list[dict]:
     return knowledge_store.read(path, ids) if path is not None else []
 
 
-def raw_library() -> list[dict]:
+def raw_library(path: Path | None = None) -> list[dict]:
     """Merge only explicitly linked sources. Matching titles do not establish equivalence."""
-    path = settings.knowledge_db
+    path = path if path is not None else settings.knowledge_db
     if path is None:
         return []
-    rows = knowledge_store.read(path)
-    return merge_topics(rows, path)
+    rows = knowledge_store.read_if_initialized(path)
+    if rows is None:
+        return []
+    try:
+        return merge_topics(rows, path)
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        raise MaterialReadError(str(exc)) from exc
+
+
+class MaterialReadError(ValueError):
+    """A stored topic mapping could not be applied to the current materials."""
 
 
 def merge_topics(rows: list[dict], path: Path) -> list[dict]:

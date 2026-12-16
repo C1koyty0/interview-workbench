@@ -1,4 +1,5 @@
 """Execute explicitly selected knowledge processing stages."""
+from dataclasses import replace
 from pathlib import Path
 from backend.llm.transport import LLMConfig
 from backend.tracing import mark_failure, span
@@ -29,3 +30,10 @@ def run(path: str | Path, config: LLMConfig, rows: list[dict], *, stage: str = '
         counts['review']['missing_candidates'] = len(rows) - len(candidates)
         counts['review']['published'] = len(published(path, config, review_config or config, rows))
     return counts
+
+
+def configs(config: LLMConfig, review_model: str | None = None) -> tuple[LLMConfig, LLMConfig]:
+    """Compose extraction and review settings without loading application state."""
+    if review_model is not None and not review_model.strip():
+        raise ValueError('empty review model')
+    return config, replace(config, model=review_model) if review_model is not None else config

@@ -210,12 +210,12 @@ def test_http_ids_with_real_import(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from backend.config import settings
-    from backend.knowledge import imports, jobs, pdf
+    from backend.knowledge import jobs, pdf, router as knowledge_router
     path = tmp_path / 'k.db'
     monkeypatch.setattr(settings, 'knowledge_db', path)
     material = {**ROW, 'summary': 'summary', 'source': 'test.pdf', 'page_start': 1, 'page_end': 1}
     monkeypatch.setattr(pdf, 'parse_pdf', lambda *_: [material])
-    monkeypatch.setattr(jobs.access, 'configs', lambda model=None: (CONFIG, CONFIG))
+    monkeypatch.setattr(knowledge_router, 'configs', lambda model=None: (CONFIG, CONFIG))
     calls = []
     def paid(*args):
         calls.append(args)
@@ -228,8 +228,7 @@ def test_http_ids_with_real_import(tmp_path, monkeypatch):
             self.target(*self.args)
     monkeypatch.setattr(jobs, 'Thread', ImmediateThread)
     app = FastAPI()
-    app.include_router(imports.router)
-    app.include_router(jobs.router)
+    app.include_router(knowledge_router.router)
     client = TestClient(app)
     assert client.post('/api/knowledge/imports', files={'files': ('test.pdf', b'%PDF-test')}).status_code == 200
     request = {'ids': [ROW['id']], 'stage': 'extract'}

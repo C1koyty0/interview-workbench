@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import settings
 from backend.knowledge import imports, pdf, store
+from backend.knowledge.router import router
 
 
 def test_upload_confirmation_and_mapping_guard(monkeypatch, tmp_path):
@@ -16,7 +17,7 @@ def test_upload_confirmation_and_mapping_guard(monkeypatch, tmp_path):
         id='one', name='Topic', domain='Test', summary='Summary', content='Content',
         source=name, page_start=1, page_end=1)])
     app = FastAPI()
-    app.include_router(imports.router)
+    app.include_router(router)
     client = TestClient(app)
     def upload(**data):
         return client.post('/api/knowledge/imports', files={'files': ('sample.pdf', b'%PDF-test')}, data=data)
@@ -46,7 +47,7 @@ def test_multipart_limits_close_spooled_files(monkeypatch):
         return file
     monkeypatch.setattr(parsers, 'SpooledTemporaryFile', tracked)
     app = FastAPI()
-    app.include_router(imports.router)
+    app.include_router(router)
     client = TestClient(app)
     response = client.post('/api/knowledge/imports', files=[
         ('files', (f'{i}.pdf', b'%PDF-test')) for i in range(imports.MAX_FILES + 1)])
@@ -70,7 +71,7 @@ def test_multipart_limits_close_spooled_files(monkeypatch):
 
 def test_reject_extra_and_mistyped_multipart_fields():
     app = FastAPI()
-    app.include_router(imports.router)
+    app.include_router(router)
     client = TestClient(app)
     cases = [
         [('files', ('a.pdf', b'%PDF-test')), ('extra', ('b.pdf', b'%PDF-test'))],
@@ -84,7 +85,7 @@ def test_reject_extra_and_mistyped_multipart_fields():
 
 def test_reject_non_multipart_and_malformed_body():
     app = FastAPI()
-    app.include_router(imports.router)
+    app.include_router(router)
     client = TestClient(app)
     response = client.post('/api/knowledge/imports', content='files=abc',
                            headers={'content-type': 'application/x-www-form-urlencoded'})
@@ -118,3 +119,31 @@ def test_truncated_replacement_preserves_library(monkeypatch, tmp_path):
                            headers={'content-type': 'multipart/form-data; boundary="quoted-boundary"'})
     assert response.status_code == 200
     assert {item['id'] for item in store.read(path)} == {'first.pdf', 'second.pdf'}
+
+
+def test_unified_routes_and_upload_schema():
+    from fastapi.routing import APIRoute
+    app = FastAPI()
+    app.include_router(router)
+    schema = TestClient(app).get('/openapi.json').json()
+    expected = {
+        ('post', '/api/knowledge/imports'),
+        ('get', '/api/knowledge/materials'),
+        ('get', '/api/knowledge/materials/{material_id}'),
+        ('get', '/api/knowledge/published'),
+        ('post', '/api/knowledge/decisions'),
+        ('get', '/api/knowledge/decisions'),
+        ('post', '/api/knowledge/jobs'),
+        ('get', '/api/knowledge/jobs/{job_id}'),
+    }
+    operations = [(method, path) for path, item in schema['paths'].items()
+                  for method in item if method in {'get', 'post', 'put', 'patch', 'delete'}]
+    assert set(operations) == expected
+    assert len(operations) == len(expected)
+    registered = [(method.lower(), route.path) for route in router.routes
+                  if isinstance(route, APIRoute) for method in route.methods]
+    assert set(registered) == expected
+    assert len(registered) == len(expected)
+    customized = [route.path for route in router.routes if isinstance(route, imports.UploadRoute)]
+    assert customized == ['/api/knowledge/imports']
+    assert 'multipart/form-data' in schema['paths']['/api/knowledge/imports']['post']['requestBody']['content']

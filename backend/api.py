@@ -28,8 +28,7 @@ from backend.interview.sessions import (
 )
 
 from backend.knowledge.router import router as knowledge_router
-from backend.knowledge.imports import router as knowledge_imports_router
-from backend.knowledge.jobs import router as knowledge_jobs_router, interrupt_jobs
+from backend.knowledge.jobs import interrupt_jobs
 
 logger = logging.getLogger("interview_workbench")
 logger.setLevel(logging.INFO)
@@ -65,7 +64,7 @@ async def lifespan(_app: FastAPI):
             stored = db.get(AppSetting, key)
             if stored:
                 setattr(settings, key, stored.value["value"])
-    interrupt_jobs()
+    interrupt_jobs(settings.knowledge_db)
     setup_tracing()
     start_interview_worker()
     try:
@@ -77,8 +76,6 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Interview Workbench", lifespan=lifespan)
 app.include_router(knowledge_router)
-app.include_router(knowledge_imports_router)
-app.include_router(knowledge_jobs_router)
 app.include_router(resumes_router)
 app.include_router(interview_plans_router)
 app.include_router(interviews_router)

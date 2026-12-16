@@ -8,7 +8,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from backend import tracing
 from backend.api import app
 from backend.config import settings
-from backend.knowledge import access
+from backend.knowledge import router as knowledge_router
 from backend.llm import transport
 from tests.test_knowledge import _pdf_stream
 
@@ -16,7 +16,7 @@ from tests.test_knowledge import _pdf_stream
 def test_processing_http_workflow(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, 'knowledge_db', tmp_path / 'knowledge.db')
     config = transport.LLMConfig(endpoint='https://invalid.example', api_key='synthetic', model='fake')
-    monkeypatch.setattr(access, 'configs', lambda review_model=None: (config, config))
+    monkeypatch.setattr(knowledge_router, 'configs', lambda review_model=None: (config, config))
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))

@@ -5,14 +5,13 @@ import sqlite3
 from pathlib import Path
 from python_multipart.multipart import parse_options_header
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, Request
+from fastapi import HTTPException, UploadFile, Request
 from fastapi.routing import APIRoute
 from starlette.formparsers import MultiPartException
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.concurrency import run_in_threadpool
 
-from backend.knowledge.access import database
 from backend.knowledge.pdf import import_pdfs
 from backend.knowledge.materials import merge_topics
 from backend.knowledge.store import ImportConflict, replace_all
@@ -74,17 +73,8 @@ class UploadRoute(APIRoute):
         return bounded
 
 
-router = APIRouter(prefix="/api/knowledge", tags=["knowledge"], route_class=UploadRoute)
-
-
-@router.post("/imports")
-async def import_materials(files: list[UploadFile] = File(...), replace: bool = Form(False)) -> dict:
+async def import_materials(path: Path, files: list[UploadFile], replace: bool = False) -> dict:
     """Parse every upload before committing the complete replacement batch."""
-    from backend.knowledge.jobs import recover_jobs
-
-    path = database()
-    await run_in_threadpool(recover_jobs, path)
-
     def validate(rows):
         try:
             merge_topics(rows, path)

@@ -100,3 +100,15 @@ def reviewed(tasks, candidate, config):
         return {entry.id: entry.model_dump() for entry in entries}
     except (ValueError, KeyError, TypeError):
         return None
+
+
+def decide_current(path, extract_config, review_config, claim_id, decision, reason, *, actor):
+    """Freeze material replacement while validating and recording a human decision."""
+    from .materials import raw_library
+    path = Path(path)
+    if not path.exists():
+        raise ValueError('no current candidates')
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        return decide(path, extract_config, review_config, raw_library(path), claim_id,
+                      decision, reason, actor=actor, connection=db)

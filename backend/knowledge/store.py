@@ -53,7 +53,7 @@ def replace_all(database: Path, rows: list["Material"], *, allow_replace: bool =
             id TEXT PRIMARY KEY, name TEXT, domain TEXT, summary TEXT, hidden INTEGER)""")
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_jobs'").fetchone():
             if db.execute("SELECT 1 FROM knowledge_jobs WHERE state='running' LIMIT 1").fetchone():
-                raise ImportConflict("知识库有运行中的整理任务，请等待完成后导入")
+                raise ImportConflict("已有加工批次正在运行，请等待批次结束后导入")
         if not allow_replace and db.execute("SELECT 1 FROM points LIMIT 1").fetchone():
             raise ImportConflict("知识库已有材料，请显式设置 replace=true 确认全量替换")
         db.execute("DELETE FROM points")
@@ -64,3 +64,13 @@ def replace_all(database: Path, rows: list["Material"], *, allow_replace: bool =
             visible = [dict(row) for row in db.execute(
                 "SELECT p.* FROM points p LEFT JOIN edits e USING(id) WHERE coalesce(e.hidden,0)=0")]
             validate(visible)
+
+
+def read_if_initialized(path: Path) -> list[dict] | None:
+    """Distinguish a missing store from an initialized store with no visible materials."""
+    if not path.exists():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='points'").fetchone():
+            return None
+    return read(path)

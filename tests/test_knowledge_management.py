@@ -3,8 +3,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from backend.config import settings
-from backend.knowledge.router import router
-from backend.knowledge import access
+from backend.knowledge import router as knowledge_router
 
 
 @pytest.fixture
@@ -12,7 +11,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, 'knowledge_db', tmp_path / 'knowledge.db')
     monkeypatch.setattr(settings, 'openai_api_key', '')
     app = FastAPI()
-    app.include_router(router)
+    app.include_router(knowledge_router.router)
     return TestClient(app)
 
 
@@ -39,10 +38,10 @@ def test_decision_cannot_bypass_review(client):
 
 
 def test_broken_materials_hide_internal_errors(client, monkeypatch):
-    def broken():
+    def broken(path):
         raise ValueError('/private/secret/path')
     settings.knowledge_db.write_bytes(b'corrupt database')
-    monkeypatch.setattr(access, 'raw_library', broken)
+    monkeypatch.setattr(knowledge_router, 'raw_library', broken)
     response = client.get('/api/knowledge/materials')
     assert response.status_code == 500
     assert '/private' not in response.text
@@ -104,7 +103,8 @@ def test_decision_locks_replacement_before_reading_current_materials(client, mon
         observed.append(True)
         return []
 
-    monkeypatch.setattr(access, 'rows', read_under_lock)
+    from backend.knowledge import materials as material_service
+    monkeypatch.setattr(material_service, 'raw_library', lambda path: read_under_lock())
     response = client.post('/api/knowledge/decisions', json={
         'claim_id': 'absent', 'decision': 'accept', 'actor': 'tester', 'reason': 'checked',
     })
@@ -112,3 +112,26 @@ def test_decision_locks_replacement_before_reading_current_materials(client, mon
     assert observed == [True]
     with sqlite3.connect(settings.knowledge_db) as db:
         assert db.execute('SELECT name FROM sqlite_master').fetchall() == []
+
+
+def test_mapping_requires_initialized_materials(client):
+    import json
+    import sqlite3
+    from backend.knowledge import store
+
+    path = settings.knowledge_db
+    path.with_suffix('.topics.json').write_text(json.dumps([
+        dict(id='topic', name='Title', summary='Summary', domain='DB', sources=['absent'])
+    ]))
+    for route in ('materials', 'published'):
+        assert client.get('/api/knowledge/' + route).json() == []
+    assert not path.exists()
+    with sqlite3.connect(path):
+        pass
+    assert client.get('/api/knowledge/materials').json() == []
+    store.replace_all(path, [])
+    assert client.get('/api/knowledge/materials').status_code == 500
+    response = client.post('/api/knowledge/decisions', json={
+        'claim_id': 'absent', 'decision': 'accept', 'actor': 'tester', 'reason': 'checked',
+    })
+    assert response.status_code == 500
