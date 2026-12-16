@@ -38,7 +38,15 @@ if [[ "$PHOENIX_ENABLED" == "true" ]]; then
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     echo "正在启动 Phoenix（首次运行需要下载镜像）…"
     if docker compose -f "$ROOT_DIR/deploy/compose.phoenix.yml" up -d --wait --wait-timeout 90 phoenix; then
-      if ! docker compose -f "$ROOT_DIR/deploy/compose.phoenix.yml" run --build --rm --no-deps prompt-init; then
+      # Check the Compose instance even when application settings point elsewhere.
+      if INTERVIEW_WORKBENCH_PHOENIX_REGISTRY_URL=http://127.0.0.1:6006 \
+         INTERVIEW_WORKBENCH_PHOENIX_REGISTRY_KEY="" \
+         "$PYTHON" -m backend.prompts.registry check; then
+        echo "Phoenix 提示词校验通过，跳过初始化。"
+      elif [[ $? -ne 3 ]]; then
+        echo "Phoenix 提示词校验失败，请检查服务连接与 production 契约。" >&2
+        exit 1
+      elif ! docker compose -f "$ROOT_DIR/deploy/compose.phoenix.yml" run --build --rm --no-deps prompt-init; then
         echo "提示词初始化或校验失败；请检查模型配置与 Phoenix 发布标签。" >&2
         exit 1
       fi

@@ -354,3 +354,25 @@ def test_bootstrap_custom_endpoint_requires_provider(deployment_registry):
         registry.bootstrap(supplier)
     assert not writes
     assert all(row['published'] for row in registry.bootstrap(supplier, provider='OPENAI'))
+
+
+def test_check_cli_only_requests_bootstrap_for_missing_releases(deployment_registry, monkeypatch):
+    registry, supplier, records, tags, writes = deployment_registry
+    monkeypatch.setattr(registry, 'PhoenixPromptSupplier', lambda *args: supplier)
+    monkeypatch.setattr('sys.argv', ['registry', 'check'])
+    with pytest.raises(SystemExit) as missing:
+        registry.main()
+    assert missing.value.code == 3 and not writes
+
+    registry.bootstrap(supplier)
+    writes.clear()
+    registry.main()
+    assert not writes
+
+    def unavailable(*args, **kwargs):
+        raise PromptError('registry_unavailable')
+
+    monkeypatch.setattr(supplier, 'fetch', unavailable)
+    with pytest.raises(SystemExit) as failed:
+        registry.main()
+    assert failed.value.code == 2 and not writes
