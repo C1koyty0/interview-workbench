@@ -1,7 +1,6 @@
 """Deterministic offline scoring; no model calls or pricing assumptions."""
 import argparse
 import json
-import math
 from pathlib import Path
 
 
@@ -23,7 +22,7 @@ def evaluate(references, decisions, calls=None):
     """Score ID-aligned point labels and optional individual call records.
 
     Missing decisions are quarantined. Extra/duplicate IDs are invalid input.
-    Costs are explicit amounts in a caller-selected single currency.
+    Only complete usage records support a token total across all attempts.
     """
     refs = _indexed(references, 'references')
     actual = _indexed(decisions, 'decisions')
@@ -55,8 +54,8 @@ def evaluate(references, decisions, calls=None):
     calls_known = calls is not None
     records = list(calls or ())
     _indexed(records, 'calls')
-    known_cost = 0.0
-    unknown_cost = unknown_usage = failed_calls = 0
+    known_tokens = 0
+    unknown_usage = failed_calls = 0
     for call in records:
         point_ids = call.get('point_ids')
         if (not isinstance(point_ids, list) or not point_ids
@@ -67,24 +66,31 @@ def evaluate(references, decisions, calls=None):
         if call.get('status') not in ('succeeded', 'failed'):
             raise ValueError('invalid call status')
         failed_calls += call['status'] == 'failed'
-        unknown_usage += call.get('usage') is None
-        cost = call.get('cost')
-        if cost is None:
-            unknown_cost += 1
-        elif isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
-            raise ValueError('cost must be finite and nonnegative')
+        usage = call.get('usage')
+        if usage is not None and not isinstance(usage, dict):
+            raise ValueError('usage must be an object or null')
+        tokens = usage.get('total_tokens') if usage else None
+        if tokens is None:
+            unknown_usage += 1
+        elif type(tokens) is not int or tokens < 0:
+            raise ValueError('total_tokens must be a nonnegative integer')
         else:
-            known_cost += cost
+            known_tokens += tokens
+    total_tokens = known_tokens if calls_known and not unknown_usage else None
     return {'counts': counts, 'rates': {
         'false_accept': _rate(counts['false_accept'], counts['unacceptable']),
         'false_reject': _rate(counts['false_reject'], counts['acceptable']),
         'pass': _rate(counts['accepted'], counts['total']),
         'quarantine': _rate(counts['quarantined'], counts['total']),
         'accepted_evidence_support': _rate(counts['accepted_evidence_supported'], counts['accepted']),
-    }, 'calls': {'total': len(records) if calls_known else None, 'failed': failed_calls if calls_known else None, 'unknown_usage': unknown_usage if calls_known else None,
-                 'unknown_cost': unknown_cost if calls_known else None, 'known_cost': known_cost if calls_known else None,
-                 'effective_cost': None if not calls_known or unknown_cost else known_cost,
-                 'cost_per_accepted': None if not calls_known or unknown_cost else _rate(known_cost, counts['accepted'])}}
+    }, 'calls': {
+        'total': len(records) if calls_known else None,
+        'failed': failed_calls if calls_known else None,
+        'unknown_usage': unknown_usage if calls_known else None,
+        'known_tokens': known_tokens if calls_known else None,
+        'total_tokens': total_tokens,
+        'tokens_per_accepted': _rate(total_tokens, counts['accepted']) if total_tokens is not None else None,
+    }}
 
 
 def main():

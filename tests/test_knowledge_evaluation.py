@@ -22,15 +22,15 @@ def test_synthetic_holdout_errors():
     assert evaluate(refs, list(reversed(decisions))) == result
 
 
-def test_missing_failed_and_unknown_cost():
+def test_missing_failed_and_unknown_usage():
     refs = [dict(id=i, acceptable=True, evidence_supported=True) for i in ['a', 'b']]
     result = evaluate(refs, [dict(id='a', decision='failed')], [
-        dict(id='c1', point_ids=['a'], status='failed', cost=.5, usage=None),
-        dict(id='c2', point_ids=['b'], status='succeeded', cost=None, usage={})])
+        dict(id='c1', point_ids=['a'], status='failed', usage=None),
+        dict(id='c2', point_ids=['b'], status='succeeded', usage={'total_tokens': 50})])
     assert result['counts']['quarantined'] == 2
     assert result['counts']['missing'] == result['counts']['failed'] == 1
-    assert result['calls']['known_cost'] == .5
-    assert result['calls']['effective_cost'] is None
+    assert result['calls']['known_tokens'] == 50
+    assert result['calls']['total_tokens'] is None
     assert result['calls']['unknown_usage'] == 1
     assert result['rates']['false_reject'] == 0
     assert result['rates']['accepted_evidence_support'] is None
@@ -43,22 +43,38 @@ def test_empty_and_alignment_validation():
                             ([row], [dict(id='a', decision='accept')] * 2)]:
         with pytest.raises(ValueError):
             evaluate(refs, decisions)
+
+
+@pytest.mark.parametrize('tokens', [-1, True, 1.5, '1', float('nan')])
+def test_invalid_token_count(tokens):
+    row = dict(id='a', acceptable=True, evidence_supported=True)
     with pytest.raises(ValueError):
-        evaluate([row], [], [dict(id='c', point_ids=['a'], status='failed', cost=float('nan'))])
+        evaluate([row], [], [dict(id='c', point_ids=['a'], status='failed', usage={'total_tokens': tokens})])
 
 
-def test_batch_calls_are_charged_once_including_retries():
+def test_zero_tokens_and_no_accepted_points():
+    row = dict(id='a', acceptable=True, evidence_supported=True)
+    call = dict(id='c', point_ids=['a'], status='failed', usage={'total_tokens': 0})
+    result = evaluate([row], [], [call])['calls']
+    assert result['total_tokens'] == result['unknown_usage'] == 0
+    assert result['tokens_per_accepted'] is None
+
+
+def test_batch_calls_are_counted_once_including_retries():
     refs = [dict(id=i, acceptable=True, evidence_supported=True) for i in ['a', 'b']]
     decisions = [dict(id=i, decision='accept') for i in ['a', 'b']]
-    calls = [dict(id='attempt1', point_ids=['a', 'b'], status='failed', cost=.4),
-             dict(id='attempt2', point_ids=['a', 'b'], status='succeeded', cost=.6)]
+    calls = [dict(id='attempt1', point_ids=['a', 'b'], status='failed', usage={'total_tokens': 40}),
+             dict(id='attempt2', point_ids=['a', 'b'], status='succeeded', usage={'total_tokens': 61})]
     result = evaluate(refs, decisions, calls)['calls']
     assert result['total'] == 2
     assert result['failed'] == 1
-    assert result['effective_cost'] == 1
-    assert result['cost_per_accepted'] == .5
-    calls[1]['cost'] = None
-    assert evaluate(refs, decisions, calls)['calls']['effective_cost'] is None
+    assert result['total_tokens'] == 101
+    assert result['tokens_per_accepted'] == 50.5
+    calls[1]['usage'] = {}
+    partial = evaluate(refs, decisions, calls)['calls']
+    assert partial['total_tokens'] is partial['tokens_per_accepted'] is None
+    assert partial['known_tokens'] == 40
+    assert partial['unknown_usage'] == 1
     for ids in [[], ['a', 'a'], ['a', 'unknown'], 'a']:
         with pytest.raises(ValueError):
             evaluate(refs, decisions, [dict(id='c', point_ids=ids, status='succeeded')])
@@ -71,10 +87,10 @@ def test_omitted_calls_are_unknown_but_explicit_empty_is_zero():
     decisions = [dict(id='a', decision='accept')]
     missing = evaluate(refs, decisions)['calls']
     assert missing['total'] is None
-    assert missing['effective_cost'] is None
-    assert missing['cost_per_accepted'] is None
+    assert missing['total_tokens'] is None
+    assert missing['tokens_per_accepted'] is None
     empty = evaluate(refs, decisions, [])['calls']
-    assert empty['total'] == empty['effective_cost'] == empty['cost_per_accepted'] == 0
+    assert empty['total'] == empty['total_tokens'] == empty['tokens_per_accepted'] == 0
 
 
 def test_accept_with_unresolved_issues_is_quarantined():
