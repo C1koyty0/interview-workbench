@@ -19,6 +19,7 @@ def offline_prompt_loader(monkeypatch, tmp_path):
         if hasattr(module, 'SessionLocal'):
             monkeypatch.setattr(module, 'SessionLocal', sessions)
     database.Base.metadata.create_all(engine)
+    monkeypatch.setattr(prompt_loader.settings, 'knowledge_db', None)
     monkeypatch.setattr(prompt_loader.settings, 'data_dir', tmp_path)
     monkeypatch.setattr(prompt_loader.settings, 'phoenix_enabled', False)
     class Offline:

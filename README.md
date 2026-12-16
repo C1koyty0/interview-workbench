@@ -6,7 +6,7 @@
 
 - 仓库：[C1koyty0/interview-workbench](https://github.com/C1koyty0/interview-workbench)。
 - 界面：[桌面](docs/screenshots/interview-focused-desktop.png)、[手机](docs/screenshots/interview-focused-mobile-390.png)。
-- 设计：[项目职责](docs/design.md)、[模拟面试架构](docs/ai-interview-design.md)、[面试 Agent](docs/interview-agent/README.md)。
+- 设计：[项目职责](docs/design.md)、[知识资料管理 API](docs/knowledge.md)、[模拟面试架构](docs/ai-interview-design.md)、[面试 Agent](docs/interview-agent/README.md)。
 
 ## 首次安装与启动
 

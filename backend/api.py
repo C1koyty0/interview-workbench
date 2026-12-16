@@ -27,6 +27,9 @@ from backend.interview.sessions import (
     interrupt_interviews, router as interviews_router, start_interview_worker, stop_interview_worker,
 )
 
+from backend.knowledge.router import router as knowledge_router
+from backend.knowledge.jobs import interrupt_jobs
+
 logger = logging.getLogger("interview_workbench")
 logger.setLevel(logging.INFO)
 if not any(isinstance(handler, RotatingFileHandler) for handler in logger.handlers):
@@ -61,6 +64,7 @@ async def lifespan(_app: FastAPI):
             stored = db.get(AppSetting, key)
             if stored:
                 setattr(settings, key, stored.value["value"])
+    interrupt_jobs(settings.knowledge_db)
     setup_tracing()
     start_interview_worker()
     try:
@@ -71,6 +75,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Interview Workbench", lifespan=lifespan)
+app.include_router(knowledge_router)
 app.include_router(resumes_router)
 app.include_router(interview_plans_router)
 app.include_router(interviews_router)
@@ -79,6 +84,8 @@ app.include_router(interviews_router)
 # 面试请求只返回通用错误，避免在校验详情中回显回答。
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request, exc: RequestValidationError):
+    if request.url.path.startswith('/api/knowledge'):
+        return JSONResponse({'detail': '知识管理请求格式无效，请检查必填字段及输入格式'}, status_code=422)
     if request.url.path.startswith('/api/interviews'):
         return JSONResponse({"detail": "面试请求格式无效，请检查输入长度和必填字段"}, status_code=422)
     logger.warning("请求参数校验失败 method=%s path=%s errors=%s", request.method, request.url.path, exc.errors())

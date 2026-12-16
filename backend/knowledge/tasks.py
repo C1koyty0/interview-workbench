@@ -12,9 +12,24 @@ def digest(value: object) -> str:
     return json_digest(value, compact=True)
 
 
-class Tasks:
+class TaskHistory:
+    """Read successful task records without initializing storage."""
     def __init__(self, path: str | Path):
-        self.path = path
+        self.path = Path(path)
+
+    def history(self, key: tuple[str, str, str, str]):
+        if not self.path.exists():
+            return None
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_tasks'").fetchone():
+                return None
+            row = db.execute("SELECT result FROM knowledge_tasks WHERE material=? AND input_hash=? AND stage=? AND contract=? AND state='succeeded'", key).fetchone()
+            return json.loads(row[0]) if row else None
+
+
+class Tasks(TaskHistory):
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
         with self.connection() as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS knowledge_tasks(
                 material TEXT, input_hash TEXT, stage TEXT, contract TEXT,
@@ -57,11 +72,6 @@ class Tasks:
             db.execute("UPDATE knowledge_attempts SET state=?,model=?,usage=?,error=? WHERE token=? AND material=? AND input_hash=? AND stage=? AND contract=? AND state='running'",
                        (state if updated == 1 else 'discarded', model, json.dumps(usage) if usage else None, error, token, *key))
             return updated == 1
-
-    def history(self, key: tuple[str, str, str, str]):
-        with self.connection() as db:
-            row = db.execute("SELECT result FROM knowledge_tasks WHERE material=? AND input_hash=? AND stage=? AND contract=? AND state='succeeded'", key).fetchone()
-            return json.loads(row[0]) if row else None
 
     def renew(self, key: tuple[str, str, str, str], token: str, lease: float) -> bool:
         with self.connection() as db, db:

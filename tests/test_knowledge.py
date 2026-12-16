@@ -26,7 +26,11 @@ def test_import_read_and_rebuild(monkeypatch, tmp_path):
     outline = [(0, "基础", 0), (1, "1.接口？", 0), (1, "2.测试?", 1)]
     monkeypatch.setattr(knowledge_pdf, "parse_pdf",
                         lambda name, stream: list(knowledge_pdf._points(name, pages, outline)))
-    assert knowledge.build(tmp_path, path) == 2
+    def import_sources():
+        sources = [(p.name, BytesIO(p.read_bytes())) for p in tmp_path.glob("*.pdf")]
+        return knowledge_pdf.import_pdfs(sources, lambda rows: knowledge_store.replace_all(path, rows))
+
+    assert import_sources() == 2
     first, second = knowledge.catalog()
     assert set(first) == {"id", "domain", "summary", "name"}
     assert first["domain"] == "测试"
@@ -38,12 +42,12 @@ def test_import_read_and_rebuild(monkeypatch, tmp_path):
     with sqlite3.connect(path) as db:
         db.execute("INSERT INTO edits(id,name) VALUES(?,?)", (a, "接口概念"))
         db.execute("INSERT INTO edits(id,hidden) VALUES(?,1)", (b,))
-    knowledge.build(tmp_path, path)
+    import_sources()
     assert knowledge.catalog() == [dict(first, name="接口概念")]
     assert knowledge.read([b]) == []
     monkeypatch.setattr(knowledge_pdf, "parse_pdf", lambda name, stream: [])
     with pytest.raises(ValueError, match="没有可识别"):
-        knowledge.build(tmp_path, path)
+        import_sources()
     assert knowledge.catalog() == [dict(first, name="接口概念")]
 
 
@@ -60,7 +64,8 @@ def test_curated_topics_keep_sources_and_reject_stale_bindings(monkeypatch, tmp_
     monkeypatch.setattr(settings, 'knowledge_db', tmp_path / 'library.db')
     rows = [{'id': str(i), 'source': '示例', 'page_start': i, 'page_end': i, 'content': str(i)}
             for i in (1, 2, 3)]
-    monkeypatch.setattr(knowledge_store, 'read', lambda path: rows)
+    rows = [dict(row, name='示例', domain='数据库', summary='内容') for row in rows]
+    knowledge_store.replace_all(settings.knowledge_db, rows)
     topics = tmp_path / 'library.topics.json'
     topic = dict(id='db.index', domain='数据库', name='索引', summary='查询索引', sources=['1', '2'])
     topics.write_text(json.dumps([topic]))

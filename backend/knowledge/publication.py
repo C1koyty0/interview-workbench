@@ -1,23 +1,27 @@
 """Project current reviewed claims and keep explicit human decisions auditable."""
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from . import analysis, review
-from .tasks import Tasks, digest
+from .tasks import TaskHistory, digest
+from pathlib import Path
 
 
-def _connect(path):
-    db = sqlite3.connect(path, timeout=30)
-    db.execute('CREATE TABLE IF NOT EXISTS knowledge_human_decisions (sequence INTEGER PRIMARY KEY AUTOINCREMENT, context TEXT NOT NULL, claim_id TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, review_context TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
-    db.commit()
-    return db
+@contextmanager
+def decision_connection(path, connection):
+    """Own transactions only when the caller does not supply a connection."""
+    if connection is not None:
+        yield connection
+    else:
+        with closing(sqlite3.connect(path, timeout=30)) as db, db:
+            yield db
 
 
 def _context(candidate, config):
     return digest(candidate)
 
 
-def decide(path, extract_config, review_config, rows, claim_id, decision, reason, *, actor):
+def decide(path, extract_config, review_config, rows, claim_id, decision, reason, *, actor, connection=None):
     """Append a human override scoped to an exact current extraction; later decisions override earlier ones."""
     if decision not in {'accept', 'reject', 'uncertain'}:
         raise ValueError('invalid decision')
@@ -27,29 +31,34 @@ def decide(path, extract_config, review_config, rows, claim_id, decision, reason
     matches = [c for c in candidates if any(claim['id'] == claim_id for claim in c['claims'])]
     if len(matches) != 1:
         raise ValueError('claim is not current')
-    entries = _reviewed(Tasks(path), matches[0], review_config)
+    entries = reviewed(TaskHistory(path), matches[0], review_config)
     if entries is None:
         raise ValueError('current complete review required')
     claim = next(c for c in matches[0]['claims'] if c['id'] == claim_id)
     if decision == 'accept' and (entries[claim_id]['issues'] or not claim['quote'].strip() or claim['quote'] not in matches[0]['source']['content']):
         raise ValueError('accept has unresolved issues or invalid evidence')
     context = _context(matches[0], review_config)
-    with closing(_connect(path)) as db, db:
+    with decision_connection(path, connection) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS knowledge_human_decisions (sequence INTEGER PRIMARY KEY AUTOINCREMENT, context TEXT NOT NULL, claim_id TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, review_context TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
         cursor = db.execute('INSERT INTO knowledge_human_decisions(context,claim_id,decision,reason,actor,review_context) VALUES(?,?,?,?,?,?)', (context, claim_id, decision, reason.strip(), actor.strip(), json.dumps(review.work_key(matches[0], review_config))))
         return dict(sequence=cursor.lastrowid, claim_id=claim_id, decision=decision, reason=reason.strip(), actor=actor.strip())
 
 
 def published(path, extract_config, review_config, rows):
     """Expose accepted conclusions only; source text and rejected claims stay in audit storage."""
-    tasks = Tasks(path)
+    tasks = TaskHistory(path)
     result = []
-    with closing(_connect(path)) as db:
-        for candidate in analysis.current(path, extract_config, rows):
-            entries = _reviewed(tasks, candidate, review_config)
+    candidates = analysis.current(path, extract_config, rows)
+    if not candidates:
+        return result
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        for candidate in candidates:
+            entries = reviewed(tasks, candidate, review_config)
             if entries is None:
                 continue
             decisions = {key: entry['decision'] for key, entry in entries.items()}
-            overrides = db.execute('SELECT claim_id,decision FROM knowledge_human_decisions WHERE context=? ORDER BY sequence', (_context(candidate, review_config),))
+            has_decisions = db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_human_decisions'").fetchone()
+            overrides = db.execute('SELECT claim_id,decision FROM knowledge_human_decisions WHERE context=? ORDER BY sequence', (_context(candidate, review_config),)) if has_decisions else []
             decisions.update(dict(overrides))
             accepted = [claim['conclusion'] for claim in candidate['claims'] if decisions.get(claim['id']) == 'accept' and not entries[claim['id']]['issues'] and claim['quote'].strip() and claim['quote'] in candidate['source']['content']]
             if accepted:
@@ -63,13 +72,17 @@ def published(path, extract_config, review_config, rows):
 
 def history(path, claim_id=None):
     """Return immutable human decisions in insertion order, including their audit context."""
-    with closing(_connect(path)) as db:
+    if not Path(path).exists():
+        return []
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_human_decisions'").fetchone():
+            return []
         db.row_factory = sqlite3.Row
         sql = 'SELECT * FROM knowledge_human_decisions'
         return [dict(row) for row in db.execute(sql + (' WHERE claim_id=?' if claim_id else '') + ' ORDER BY sequence', (claim_id,) if claim_id else ())]
 
 
-def _reviewed(tasks, candidate, config):
+def reviewed(tasks, candidate, config):
     """Reject malformed or incomplete cached review records before applying overrides."""
     try:
         record = tasks.history(review.work_key(candidate, config))
@@ -87,3 +100,15 @@ def _reviewed(tasks, candidate, config):
         return {entry.id: entry.model_dump() for entry in entries}
     except (ValueError, KeyError, TypeError):
         return None
+
+
+def decide_current(path, extract_config, review_config, claim_id, decision, reason, *, actor):
+    """Freeze material replacement while validating and recording a human decision."""
+    from .materials import raw_library
+    path = Path(path)
+    if not path.exists():
+        raise ValueError('no current candidates')
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        return decide(path, extract_config, review_config, raw_library(path), claim_id,
+                      decision, reason, actor=actor, connection=db)
