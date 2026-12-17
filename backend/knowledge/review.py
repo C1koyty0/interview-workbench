@@ -32,21 +32,30 @@ SYSTEM = ('Independently review every technical claim for correctness, scope, pr
 PARAMETERS = {'response_format': {'type': 'json_object'}, 'max_tokens': 4096, 'temperature': 0.2}
 
 
-def request(candidate):
+def _parameters(config):
+    """Apply review policy only to providers with verified thinking support."""
+    if transport.supports_thinking(config):
+        return transport.generation_parameters(config, {**PARAMETERS, 'max_tokens': 16384}, thinking=True)
+    return PARAMETERS.copy()
+
+
+def request(candidate, config):
     """Keep local source locations out of the model request."""
     source = candidate['source']
     payload = {'source': {k: source[k] for k in ('name', 'domain', 'content')},
                'claims': candidate['claims']}
     return transport.ChatRequest([{'role': 'system', 'content': SYSTEM},
-        {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}], PARAMETERS.copy())
+        {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}], _parameters(config), capture_content=False)
 
 
 def work_key(candidate, config):
     """Bind review cache entries to the complete candidate and reviewer contract."""
-    contract = {'version': 1, 'system': SYSTEM, 'schema': Decisions.model_json_schema(),
-                'parameters': PARAMETERS, 'model': config.model, 'endpoint': config.endpoint,
-                'timeout': config.timeout, 'network_retries': config.network_retries,
-                'max_retry_delay': config.max_retry_delay}
+    parameters = _parameters(config)
+    contract = {'version': 2, 'system': SYSTEM, 'schema': Decisions.model_json_schema(),
+                'parameters': parameters, 'model': config.model, 'endpoint': config.endpoint}
+    if 'thinking' not in parameters:
+        contract.update(version=1, timeout=config.timeout, network_retries=config.network_retries,
+                        max_retry_delay=config.max_retry_delay)
     return candidate['source']['id'], digest(candidate), 'review', digest(contract)
 
 
@@ -65,5 +74,5 @@ def review(path, config, candidates, *, complete=None):
             raise ValueError('decision_semantics')
         return {'decisions': [d.model_dump() for d in parsed.decisions], 'origin': 'model'}
 
-    return run(path, config, candidates, request=request, work_key=work_key,
+    return run(path, config, candidates, request=lambda row: request(row, config), work_key=work_key,
                validate=validate, complete=complete)

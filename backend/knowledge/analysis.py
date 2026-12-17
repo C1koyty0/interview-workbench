@@ -101,19 +101,16 @@ def run(path, config, rows, *, request, work_key, validate, complete=None):
             reason = response.finish_reason
             diagnostics = {'finish_reason': reason if reason in {'stop', 'length', 'content_filter'} else 'other',
                            'max_tokens': req.parameters.get('max_tokens'), 'elapsed_seconds': time.monotonic() - started}
-            if key[2] == 'extract':
-                if reason == 'content_filter':
-                    raise ValueError('content_filter')
-                if response.message.get('refusal'):
-                    raise ValueError('refusal')
-                if reason == 'length':
-                    raise ValueError('truncated')
-                if not isinstance(response.content, str) or not response.content.strip():
-                    raise ValueError('empty_response')
-                if reason != 'stop':
-                    raise ValueError('unexpected_finish')
-            elif response.finish_reason != 'stop' or response.message.get('refusal') or not isinstance(response.content, str) or not response.content.strip():
-                raise ValueError('incomplete')
+            if reason == 'content_filter':
+                raise ValueError('content_filter')
+            if response.message.get('refusal'):
+                raise ValueError('refusal')
+            if reason == 'length':
+                raise ValueError('truncated')
+            if not isinstance(response.content, str) or not response.content.strip():
+                raise ValueError('empty_response')
+            if reason != 'stop':
+                raise ValueError('unexpected_finish')
             result = validate(response.content, row, key)
         except (ValueError, transport.LLMError) as exc:
             # Never persist upstream bodies, credentials, or arbitrary exception strings.
