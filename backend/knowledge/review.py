@@ -32,11 +32,11 @@ SYSTEM = ('Independently review every technical claim for correctness, scope, pr
 PARAMETERS = {'response_format': {'type': 'json_object'}, 'max_tokens': 4096, 'temperature': 0.2}
 
 
-def _parameters(config):
-    """Apply review policy only to providers with verified thinking support."""
+def _stage_parameters(config):
+    """Choose the review budget and reasoning switch before provider mapping."""
     if transport.supports_thinking(config):
-        return transport.generation_parameters(config, {**PARAMETERS, 'max_tokens': 16384}, thinking=True)
-    return PARAMETERS.copy()
+        return {**PARAMETERS, 'max_tokens': 16384}, True
+    return PARAMETERS.copy(), None
 
 
 def request(candidate, config):
@@ -44,13 +44,14 @@ def request(candidate, config):
     source = candidate['source']
     payload = {'source': {k: source[k] for k in ('name', 'domain', 'content')},
                'claims': candidate['claims']}
-    return transport.ChatRequest([{'role': 'system', 'content': SYSTEM},
-        {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}], _parameters(config), capture_content=False)
+    parameters, thinking = _stage_parameters(config)
+    return transport.generation_request(config, SYSTEM, json.dumps(payload, ensure_ascii=False), parameters,
+                                        thinking=thinking, capture_content=False)
 
 
 def work_key(candidate, config):
     """Bind review cache entries to the complete candidate and reviewer contract."""
-    parameters = _parameters(config)
+    parameters = request(candidate, config).parameters
     contract = {'version': 2, 'system': SYSTEM, 'schema': Decisions.model_json_schema(),
                 'parameters': parameters, 'model': config.model, 'endpoint': config.endpoint}
     if 'thinking' not in parameters:

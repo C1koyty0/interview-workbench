@@ -27,7 +27,8 @@ def spans(monkeypatch):
 def test_llm_spans_have_inputs_outputs_usage_and_parent(spans, monkeypatch):
     monkeypatch.setattr(llm, '_complete', lambda *_: ChatResponse({'content': '{"ok":true}'}, 'stop',
                         {'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10,
-                         'prompt_cache_hit_tokens': 5, 'prompt_cache_miss_tokens': 2}, 'model', None))
+                         'prompt_cache_hit_tokens': 5, 'prompt_cache_miss_tokens': 2,
+                         'completion_tokens_details': {'reasoning_tokens': 4}}, 'model', None))
     with tracing.span('turn', attributes={'session.id': 'interview-1'}) as parent:
         llm.complete(LLMConfig('https://private.example', 'secret-value', 'model'),
                      ChatRequest([{'role': 'user', 'content': 'answer secret-value'}]))
@@ -38,6 +39,7 @@ def test_llm_spans_have_inputs_outputs_usage_and_parent(spans, monkeypatch):
     assert generation.attributes['llm.token_count.total'] == 10
     assert generation.attributes['llm.token_count.prompt_cache_hit'] == 5
     assert generation.attributes['llm.token_count.prompt_cache_miss'] == 2
+    assert generation.attributes['llm.token_count.reasoning'] == 4
     assert 'secret-value' not in json.dumps(dict(generation.attributes))
     assert 'private.example' not in json.dumps(dict(generation.attributes))
 

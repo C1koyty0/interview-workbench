@@ -42,6 +42,7 @@ def test_failure_diagnostics(tmp_path, reason, message, error):
     with sqlite3.connect(path) as db:
         row = db.execute('SELECT error,usage,model,diagnostics FROM knowledge_attempts').fetchone()
     assert row[0] == error
+    assert row[1] is None
     assert 'private' not in str(row)
     assert json.loads(row[3])['max_tokens'] == 4096
 

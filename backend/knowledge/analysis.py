@@ -45,10 +45,9 @@ def request(row, config, *, max_tokens=DEFAULT_MAX_TOKENS, thinking=None):
         raise ValueError('thinking must be bool or None')
     if thinking is None and transport.supports_thinking(config):
         thinking = False
-    parameters = transport.generation_parameters(config, {**PARAMETERS, 'max_tokens': max_tokens}, thinking=thinking)
-    return transport.ChatRequest([{'role': 'system', 'content': SYSTEM},
-        {'role': 'user', 'content': json.dumps({k: row[k] for k in ('name', 'domain', 'content')}, ensure_ascii=False)}],
-        parameters, capture_content=False)
+    user = json.dumps({k: row[k] for k in ('name', 'domain', 'content')}, ensure_ascii=False)
+    return transport.generation_request(config, SYSTEM, user, {**PARAMETERS, 'max_tokens': max_tokens},
+                                        thinking=thinking, capture_content=False)
 
 
 def work_key(row, config, *, max_tokens=DEFAULT_MAX_TOKENS, thinking=None):
@@ -73,7 +72,7 @@ def run(path, config, rows, *, request, work_key, validate, complete=None):
         if status != 'claimed':
             counts[status] += 1
             continue
-        result = usage = model = error = None
+        result = model = error = None
         diagnostics = None
         stop = Event()
 
@@ -91,27 +90,14 @@ def run(path, config, rows, *, request, work_key, validate, complete=None):
             started = time.monotonic()
             diagnostics = {'finish_reason': None, 'max_tokens': req.parameters.get('max_tokens')}
             response = complete(config, req)
-            usage = {k: v for k, v in response.usage.items()
-                     if k in {'prompt_tokens', 'completion_tokens', 'total_tokens', 'prompt_cache_hit_tokens', 'prompt_cache_miss_tokens'}
-                     and type(v) is int and v >= 0}
-            details = response.usage.get('completion_tokens_details')
-            if isinstance(details, dict) and type(details.get('reasoning_tokens')) is int and details['reasoning_tokens'] >= 0:
-                usage['completion_tokens_details'] = {'reasoning_tokens': details['reasoning_tokens']}
             model = config.model
-            reason = response.finish_reason
-            diagnostics = {'finish_reason': reason if reason in {'stop', 'length', 'content_filter'} else 'other',
-                           'max_tokens': req.parameters.get('max_tokens'), 'elapsed_seconds': time.monotonic() - started}
-            if reason == 'content_filter':
-                raise ValueError('content_filter')
-            if response.message.get('refusal'):
-                raise ValueError('refusal')
-            if reason == 'length':
-                raise ValueError('truncated')
-            if not isinstance(response.content, str) or not response.content.strip():
-                raise ValueError('empty_response')
-            if reason != 'stop':
-                raise ValueError('unexpected_finish')
-            result = validate(response.content, row, key)
+            content = transport.require_content(response)
+            diagnostics['finish_reason'] = 'stop'
+            result = validate(content, row, key)
+        except transport.GenerationError as exc:
+            diagnostics['finish_reason'] = exc.finish_reason
+            error = exc.category
+            counts['failed'] += 1
         except (ValueError, transport.LLMError) as exc:
             # Never persist upstream bodies, credentials, or arbitrary exception strings.
             error = exc.category if isinstance(exc, transport.LLMError) else (
@@ -123,7 +109,7 @@ def run(path, config, rows, *, request, work_key, validate, complete=None):
             stop.set()
             worker.join()
         # The lease may have expired during the request, even if the model returned valid claims.
-        if tasks.finish(key, token, result=result, usage=usage, model=model, error=error, diagnostics=diagnostics):
+        if tasks.finish(key, token, result=result, model=model, error=error, diagnostics=diagnostics):
             counts['committed'] += int(error is None)
         else:
             counts['discarded'] += 1

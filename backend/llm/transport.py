@@ -97,6 +97,10 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
                           ('prompt_cache_miss_tokens', 'llm.token_count.prompt_cache_miss')]:
             if type(response.usage.get(key)) is int:
                 current.set_attribute(attr, response.usage[key])
+        details = response.usage.get('completion_tokens_details')
+        reasoning = details.get('reasoning_tokens') if isinstance(details, dict) else None
+        if type(reasoning) is int and reasoning >= 0:
+            current.set_attribute('llm.token_count.reasoning', reasoning)
         return response
 
 
@@ -190,6 +194,41 @@ def _decode_response(response: httpx.Response) -> ChatResponse:
         return ChatResponse(message, reason, usage, model, response.headers.get("x-request-id"))
     except (ValueError, TypeError):
         raise LLMError("protocol") from None
+
+
+class GenerationError(Exception):
+    """A completed model call that did not yield usable text."""
+
+    def __init__(self, category: str, finish_reason: str):
+        self.category = category
+        self.finish_reason = finish_reason
+        super().__init__(category)
+
+
+def generation_request(config: LLMConfig, system: str, user: str, parameters: dict, *,
+                       thinking: bool | None = None, capture_content: bool = True) -> ChatRequest:
+    """Assemble one system/user completion. Business validation stays with the caller."""
+    prepared = generation_parameters(config, parameters, thinking=thinking)
+    return ChatRequest([{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
+                       prepared, capture_content=capture_content)
+
+
+def require_content(response: ChatResponse) -> str:
+    """Return text from a normal stop, or raise a stable generation error."""
+    reason = response.finish_reason
+    normalized = reason if reason in {'stop', 'length', 'content_filter'} else 'other'
+    if reason == 'content_filter':
+        raise GenerationError('content_filter', normalized)
+    if response.message.get('refusal'):
+        raise GenerationError('refusal', normalized)
+    if reason == 'length':
+        raise GenerationError('truncated', normalized)
+    content = response.content
+    if not isinstance(content, str) or not content.strip():
+        raise GenerationError('empty_response', normalized)
+    if reason != 'stop':
+        raise GenerationError('unexpected_finish', normalized)
+    return content
 
 
 def generation_parameters(config: LLMConfig, parameters: dict, *, thinking: bool | None = None) -> dict:
