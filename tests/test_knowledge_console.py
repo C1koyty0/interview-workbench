@@ -122,7 +122,7 @@ def test_job_list_retries_pending_recovery(console, monkeypatch):
     client, path, _ = console
     upload(client)
     with jobs.connection(path, initialize=True) as db:
-        db.execute('INSERT INTO knowledge_jobs VALUES(?,?,?,?,NULL)', ('old', 'running', 'old', '{}'))
+        db.execute('INSERT INTO knowledge_jobs(id,state,snapshot,progress,error) VALUES(?,?,?,?,NULL)', ('old', 'running', 'old', '{}'))
     monkeypatch.setitem(jobs._pending, path, None)
     assert client.get('/api/knowledge/jobs').json()[0]['state'] == 'interrupted'
 
@@ -143,7 +143,7 @@ def test_invalid_job_progress_is_isolated(console, progress):
     client, path, _ = console
     upload(client)
     with jobs.connection(path, initialize=True) as db:
-        db.executemany('INSERT INTO knowledge_jobs VALUES(?,?,?,?,NULL)', [
+        db.executemany('INSERT INTO knowledge_jobs(id,state,snapshot,progress,error) VALUES(?,?,?,?,NULL)', [
             ('valid', 'succeeded', 'first', '{"completed":1,"total":1,"counts":{}}'),
             ('invalid', 'failed', 'second', progress),
         ])
@@ -352,7 +352,7 @@ def test_only_existing_materials_conflict_carries_replacement_code(console):
     assert 'X-Knowledge-Error' not in response.headers
     assert response.json()['detail'] == '导入结果与人工归并映射不兼容，请先迁移映射'
     with jobs.connection(path, initialize=True) as db:
-        db.execute('INSERT INTO knowledge_jobs VALUES(?,?,?,?,NULL)',
+        db.execute('INSERT INTO knowledge_jobs(id,state,snapshot,progress,error) VALUES(?,?,?,?,NULL)',
                    ('running', 'running', 'snapshot', '{"completed":0,"total":1,"counts":{}}'))
     response = reimport()
     assert response.status_code == 409

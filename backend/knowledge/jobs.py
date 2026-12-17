@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Iterator
@@ -95,9 +95,23 @@ def database_errors(function):
 def connection(path: Path, *, initialize: bool = False) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(path, timeout=30)) as db, db:
         if initialize:
+            db.execute("BEGIN IMMEDIATE")
             db.execute('''CREATE TABLE IF NOT EXISTS knowledge_jobs(
-                id TEXT PRIMARY KEY, state TEXT, snapshot TEXT, progress TEXT, error TEXT)''')
+                id TEXT PRIMARY KEY, state TEXT, snapshot TEXT, progress TEXT, error TEXT,
+                created TEXT, stage TEXT)''')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(knowledge_jobs)')}
+            for column in ('created', 'stage'):
+                if column not in columns:
+                    db.execute(f'ALTER TABLE knowledge_jobs ADD COLUMN {column} TEXT')
+
         yield db
+
+
+@lru_cache(maxsize=1)
+def _initialize_jobs(path: Path, device: int, inode: int) -> None:
+    """Cache only committed initialization, scoped to the database file identity."""
+    with connection(path, initialize=True):
+        pass
 
 
 def interrupt_jobs(path: Path | None) -> None:
@@ -145,14 +159,15 @@ def create_job(path: Path, configs: tuple[LLMConfig, LLMConfig], ids: list[str] 
     if ids == []:
         raise EmptySelection()
     recover_jobs(path)
-    if not path.is_file():
-        raise EmptySelection()
-    with connection(path, initialize=True) as db:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        raise EmptySelection() from None
+    except OSError:
+        raise JobStorageError('加工批次读写失败，请稍后重试') from None
+    _initialize_jobs(path, stat.st_dev, stat.st_ino)
+    with connection(path) as db:
         db.execute('BEGIN IMMEDIATE')
-        columns = {row[1] for row in db.execute('PRAGMA table_info(knowledge_jobs)')}
-        for column in ('created', 'stage'):
-            if column not in columns:
-                db.execute(f'ALTER TABLE knowledge_jobs ADD COLUMN {column} TEXT')
         rows = materials.raw_library(path)
         if ids:
             mapping = {row['id']: row for row in rows}
