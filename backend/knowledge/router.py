@@ -31,7 +31,7 @@ router.add_api_route('/imports', import_materials, methods=['POST'], route_class
 
 def database() -> Path:
     if settings.knowledge_db is None:
-        raise HTTPException(503, '尚未配置知识库', headers={'X-Knowledge-Error': 'unconfigured'})
+        raise HTTPException(503, {'code': 'unconfigured', 'message': '尚未配置知识库'})
     return settings.knowledge_db
 
 

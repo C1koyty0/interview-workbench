@@ -300,16 +300,16 @@ def test_http_created_job_has_actual_utc_timestamp_and_requested_stage(console, 
     assert listed['created'] == job['created'] and listed['stage'] == stage
 
 
-def test_unconfigured_error_header_is_present(console, monkeypatch):
+def test_unconfigured_error_code_is_present(console, monkeypatch):
     client, _, _ = console
     monkeypatch.setattr(settings, 'knowledge_db', None)
     for route in ('materials', 'materials/absent', 'published', 'jobs', 'jobs/absent', 'decisions'):
         response = client.get('/api/knowledge/' + route)
         assert response.status_code == 503
-        assert response.headers['X-Knowledge-Error'] == 'unconfigured'
-        assert response.json()['detail'] == '尚未配置知识库'
+        assert response.json()['detail']['code'] == 'unconfigured'
+        assert response.json()['detail']['message'] == '尚未配置知识库'
     response = client.post('/api/knowledge/imports', files={'files': ('synthetic.pdf', _pdf_stream())})
-    assert response.status_code == 503 and response.headers['X-Knowledge-Error'] == 'unconfigured'
+    assert response.status_code == 503 and response.json()['detail']['code'] == 'unconfigured'
 
 
 def test_storage_error_does_not_claim_to_be_unconfigured(console, monkeypatch):
@@ -332,7 +332,7 @@ def test_storage_error_does_not_claim_to_be_unconfigured(console, monkeypatch):
         assert response.json()['detail'] == '加工批次恢复失败，请稍后重试'
 
 
-def test_only_existing_materials_conflict_carries_replacement_header(console):
+def test_only_existing_materials_conflict_carries_replacement_code(console):
     client, path, _ = console
     upload(client)
 
@@ -342,8 +342,8 @@ def test_only_existing_materials_conflict_carries_replacement_header(console):
 
     response = reimport()
     assert response.status_code == 409
-    assert response.headers['X-Knowledge-Error'] == 'replace_required'
-    assert response.json()['detail'] == '知识库已有材料，请显式设置 replace=true 确认全量替换'
+    assert response.json()['detail']['code'] == 'replace_required'
+    assert response.json()['detail']['message'] == '知识库已有材料，请显式设置 replace=true 确认全量替换'
     path.with_suffix('.topics.json').write_text(json.dumps([
         dict(id='topic', name='Topic', domain='Test', summary='Summary', sources=['absent'])
     ]))

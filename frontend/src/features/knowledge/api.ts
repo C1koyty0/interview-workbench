@@ -24,8 +24,11 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => ({}))
     if (signal?.aborted) throw timeoutError()
-    throw new KnowledgeError(response.status, typeof body.detail === 'string' ? body.detail : `请求失败 (${response.status})`,
-      response.headers.get('X-Knowledge-Error'))
+    const detail = body?.detail
+    const message = typeof detail === 'string' ? detail : detail?.message
+    throw new KnowledgeError(response.status,
+      typeof message === 'string' ? message : `请求失败 (${response.status})`,
+      typeof detail?.code === 'string' ? detail.code : null)
   }
   try {
     return await response.json()

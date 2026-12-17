@@ -107,7 +107,7 @@ async def import_materials(path: Path, files: list[UploadFile], replace: bool = 
         )
         return {"imported": count}
     except ReplaceRequired as exc:
-        raise HTTPException(409, str(exc), headers={'X-Knowledge-Error': 'replace_required'}) from exc
+        raise HTTPException(409, {'code': 'replace_required', 'message': str(exc)}) from exc
     except ImportConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except HTTPException:

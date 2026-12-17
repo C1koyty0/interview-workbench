@@ -4,10 +4,10 @@
 
 ## 在线管理 API
 
-以下路径都以 `/api/knowledge` 为前缀。未配置知识库时返回 503，并携带 `X-Knowledge-Error: unconfigured` 响应头；批次存储或恢复暂不可用也可能返回 503，但不带此代码，不能按状态码推断配置缺失。读取不需要模型凭据，也不会请求模型。材料库尚不存在或没有材料表时目录及发布读取返回空数组；损坏库返回中文错误，不作为空库处理。空目录、空发布、空批次及空审计读取不会创建数据库或数据表。
+以下路径都以 `/api/knowledge` 为前缀。未配置知识库时返回 503，JSON 响应为 `{"detail":{"code":"unconfigured","message":"尚未配置知识库"}}`；批次存储或恢复暂不可用也可能返回 503，但不带此代码，不能按状态码推断配置缺失。读取不需要模型凭据，也不会请求模型。材料库尚不存在或没有材料表时目录及发布读取返回空数组；损坏库返回中文错误，不作为空库处理。空目录、空发布、空批次及空审计读取不会创建数据库或数据表。
 
 - `POST /imports`：multipart `files` 上传 1 至 20 个 PDF，文件合计最多 50 MiB，含表单头和分隔符的完整请求最多 51 MiB，文件名须唯一且不包含路径；`replace` 默认为 false，已有资料时返回 409。显式 `replace=true` 请求原子全量替换，不支持增量追加；全部解析成功后才提交，保留人工修订和历史记录；归并映射必须继续有效，否则拒绝替换。返回 `{"imported": 条目数}`。
-- 上传因已有资料而需要替换确认的 409 携带 `X-Knowledge-Error: replace_required`；运行中批次和不兼容归并映射的 409 不携带此代码。客户端根据响应头分支，`detail` 保留中文说明，不作为机器判定依据。
+- 上传因已有资料而需要替换确认的 409 携带 `detail.code="replace_required"`；运行中批次和不兼容归并映射的 409 不携带此代码。客户端根据状态码和 `detail.code` 分支，展示 `detail.message` 中的中文原因。普通业务错误继续使用字符串 `detail`。
 - `GET /materials`：返回可见资料数组，保留 `id/name/domain/summary` 并附带 `status`，支持可选查询参数 `review_model`。`status` 为 `{extracted, reviewed, claims, accept, reject, uncertain, published}`：前两项表示是否有当前候选及完整有效复核；`claims` 为候选数；后三种决定的计数合并当前人工覆盖；`published` 为可发布候选数。没有候选时 `claims=0`，没有有效复核时四项决定及发布计数均为 0。
 - `GET /materials/{id}`：返回 `{material, candidate, review, effective}`，支持可选 `review_model`。`material` 包含原文与来源；普通资料使用 `source/page_start/page_end`，归并资料使用 `sources` 数组。`candidate` 为当前候选与精确引文，`review` 为完整有效的模型逐条复核，不存在时分别为 null；资料不存在返回 404。
 - 详情中的 `effective` 在没有当前完整有效复核时为 null，否则按候选 ID 返回 `{decision, origin, publishable, blockers}`。`decision` 是当前上下文最新人工决定或模型决定，`origin` 为 `human/model`。`publishable` 与 `/published` 使用同一准入规则；`blockers` 包含 `issues`（模型仍有问题）、`quote`（引文缺失、不是字符串、为空或不在原文），无阻断时为 `[]`。拒绝或待定即使没有阻断，也不会发布。
