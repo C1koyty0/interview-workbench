@@ -25,6 +25,10 @@ def record_failure(*, stage: str, request=None, response=None, error=None,
         'raw_response': raw_response, 'exception_type': type(error).__name__ if error else None,
         'category': getattr(error, 'category', None), 'http_status': getattr(error, 'status_code', None),
     }
+    if request is not None and not request.capture_content:
+        payload['request'] = {'parameters': request.parameters}
+        payload['response'] = None
+        payload['raw_response'] = None
     # Validation diagnostics identify fields/JSON positions without duplicating sensitive input.
     if isinstance(error, json.JSONDecodeError):
         payload['parse_error'] = {'message': error.msg, 'line': error.lineno, 'column': error.colno, 'position': error.pos}

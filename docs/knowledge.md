@@ -56,7 +56,7 @@ curl http://localhost:8000/api/knowledge/decisions
 
 服务启动时将遗留的运行中批次标为 `interrupted`。失败或中断后可重新提交相同范围与阶段。阶段任务的旧租约过期后才能重新领取。请求模型期间不持有写事务，续租及条件提交防止迟到结果覆盖。供应商收到请求后进程退出可能产生重复费用，不能保证供应商恰好执行一次。
 
-缓存键包含材料、来源页码和正文指纹，以及模型、端点、模板、schema 与参数契约，不包含密钥。原文或契约变化后旧结果退出当前视图，历史仍保留。提炼使用 temperature=0.2，该经验参数未经过质量对照评估。阶段计数 calls、cached、skipped、committed、failed、discarded 描述执行与提交情况，calls 不等同于底层 HTTP 次数。复核阶段另报候选材料数 `candidates`、缺少候选的材料数 `missing_candidates` 和当前可发布的材料数 `published`。有失败、丢弃、跳过或缺少候选时，批次标记为 failed，已提交的其他材料仍可用。若全部结论都被拒绝或隔离，批次可以成功且发布数为零。
+缓存键包含材料、来源页码和正文指纹，以及模型、端点、模板、schema 与参数契约，不包含密钥。原文或契约变化后旧结果退出当前视图，历史仍保留。提炼的推理设置、输出预算、错误诊断及历史兼容见[知识提炼的生成契约与诊断](knowledge-extraction.md)。阶段计数 calls、cached、skipped、committed、failed、discarded 描述执行与提交情况，calls 不等同于底层 HTTP 次数。复核阶段另报候选材料数 `candidates`、缺少候选的材料数 `missing_candidates` 和当前可发布的材料数 `published`。有失败、丢弃、跳过或缺少候选时，批次标记为 failed，已提交的其他材料仍可用。若全部结论都被拒绝或隔离，批次可以成功且发布数为零。
 
 ## 组件边界与数据隐私
 

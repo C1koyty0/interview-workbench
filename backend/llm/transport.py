@@ -32,6 +32,7 @@ class ChatRequest:
     messages: list[dict[str, Any]]
     parameters: dict[str, Any] = field(default_factory=dict)
     prompt_refs: tuple[dict[str, Any], ...] = ()
+    capture_content: bool = True
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,8 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
 
     with span('llm.chat', 'LLM', {'llm.model_name': config.model}) as current:
         current.set_attribute('input.mime_type', 'application/json')
-        current.set_attribute('input.value', safe_json(request.messages, config.api_key))
+        if request.capture_content:
+            current.set_attribute('input.value', safe_json(request.messages, config.api_key))
         current.set_attribute('llm.invocation_parameters', safe_json(request.parameters, config.api_key))
         prompt = safe_json([m for m in request.messages if m.get('role') == 'system'], config.api_key)
         current.set_attribute('llm.prompt_content.hash', text_digest(prompt))
@@ -85,9 +87,10 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
                            secrets=(config.api_key,))
             raise
         current.set_attribute('output.mime_type', 'application/json')
-        current.set_attribute('output.value', safe_json(response.message, config.api_key))
+        if request.capture_content:
+            current.set_attribute('output.value', safe_json(response.message, config.api_key))
         if response.finish_reason:
-            current.set_attribute('llm.finish_reason', response.finish_reason)
+            current.set_attribute('llm.finish_reason', response.finish_reason if request.capture_content or response.finish_reason in {'stop', 'length', 'content_filter', 'tool_calls'} else 'unknown')
         for key, attr in [('prompt_tokens', 'llm.token_count.prompt'), ('completion_tokens', 'llm.token_count.completion'),
                           ('total_tokens', 'llm.token_count.total'),
                           ('prompt_cache_hit_tokens', 'llm.token_count.prompt_cache_hit'),
@@ -187,3 +190,27 @@ def _decode_response(response: httpx.Response) -> ChatResponse:
         return ChatResponse(message, reason, usage, model, response.headers.get("x-request-id"))
     except (ValueError, TypeError):
         raise LLMError("protocol") from None
+
+
+def generation_parameters(config: LLMConfig, parameters: dict, *, thinking: bool | None = None) -> dict:
+    """Map explicit reasoning policy only for verified provider capabilities."""
+    if thinking is not None and not supports_thinking(config):
+        raise ValueError('Explicit thinking is unsupported for this provider')
+    result = parameters.copy()
+    if thinking is not None:
+        result['thinking'] = {'type': 'enabled' if thinking else 'disabled'}
+    if thinking is True:
+        result.pop('temperature', None)
+    return result
+
+
+def supports_thinking(config: LLMConfig) -> bool:
+    """Identify the verified DeepSeek thinking capability."""
+    from urllib.parse import urlsplit
+    try:
+        endpoint = urlsplit(config.endpoint)
+        return (endpoint.scheme == 'https' and endpoint.hostname == 'api.deepseek.com'
+                and endpoint.path.rstrip('/') in {'', '/v1'}
+                and config.model in {'deepseek-flash', 'deepseek-v4-pro'})
+    except ValueError:
+        return False

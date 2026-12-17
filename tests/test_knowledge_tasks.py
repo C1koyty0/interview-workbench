@@ -246,7 +246,7 @@ def test_http_ids_with_real_import(tmp_path, monkeypatch):
 def test_failure_reasons_are_safe_fixed_categories(tmp_path):
     path = tmp_path/'k.db'
     responses = [
-        (ChatResponse({'content': 'secret bad payload'}, 'length', {}, 'm', None), 'incomplete'),
+        (ChatResponse({'content': 'secret bad payload'}, 'length', {}, 'm', None), 'truncated'),
         (ChatResponse({'content': 'secret bad payload'}, 'stop', {}, 'm', None), 'schema'),
         (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'missing'}]})}, 'stop', {}, 'm', None), 'unsupported_quote'),
         (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'Evidence'}]*2})}, 'stop', {}, 'm', None), 'duplicate_claims')]
