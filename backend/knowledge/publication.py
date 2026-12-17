@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from . import analysis, review
 from .tasks import TaskHistory, digest
 from pathlib import Path
+from backend.llm.transport import LLMConfig
 
 
 @contextmanager
@@ -35,13 +36,51 @@ def decide(path, extract_config, review_config, rows, claim_id, decision, reason
     if entries is None:
         raise ValueError('current complete review required')
     claim = next(c for c in matches[0]['claims'] if c['id'] == claim_id)
-    if decision == 'accept' and (entries[claim_id]['issues'] or not claim['quote'].strip() or claim['quote'] not in matches[0]['source']['content']):
+    if decision == 'accept' and claim_result(claim, entries[claim_id], decision, 'human', matches[0]['source']['content'])['blockers']:
         raise ValueError('accept has unresolved issues or invalid evidence')
     context = _context(matches[0], review_config)
     with decision_connection(path, connection) as db:
         db.execute('CREATE TABLE IF NOT EXISTS knowledge_human_decisions (sequence INTEGER PRIMARY KEY AUTOINCREMENT, context TEXT NOT NULL, claim_id TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, review_context TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)')
         cursor = db.execute('INSERT INTO knowledge_human_decisions(context,claim_id,decision,reason,actor,review_context) VALUES(?,?,?,?,?,?)', (context, claim_id, decision, reason.strip(), actor.strip(), json.dumps(review.work_key(matches[0], review_config))))
         return dict(sequence=cursor.lastrowid, claim_id=claim_id, decision=decision, reason=reason.strip(), actor=actor.strip())
+
+
+def claim_result(claim: dict, entry: dict, decision: str, origin: str, content: str) -> dict:
+    """Keep admission and its explanations identical for every projection."""
+    blockers = []
+    if entry['issues']:
+        blockers.append('issues')
+    quote = claim.get('quote')
+    if not isinstance(quote, str) or not quote.strip() or quote not in content:
+        blockers.append('quote')
+    return dict(decision=decision, origin=origin, publishable=decision == 'accept' and not blockers,
+                blockers=blockers)
+
+
+@contextmanager
+def override_connection(path: Path, connection: sqlite3.Connection | None = None):
+    """Share a read-only override lookup without owning a caller's connection."""
+    if connection is not None:
+        yield connection
+    else:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            yield db
+
+
+def effective(path: Path, candidate: dict, entries: dict | None, config: LLMConfig, *,
+              connection: sqlite3.Connection | None = None) -> dict | None:
+    """Apply the latest human override in the current extraction context."""
+    if entries is None:
+        return None
+    with override_connection(path, connection) as db:
+        has_decisions = db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_human_decisions'").fetchone()
+        overrides = dict(db.execute(
+            'SELECT claim_id,decision FROM knowledge_human_decisions WHERE context=? ORDER BY sequence',
+            (_context(candidate, config),))) if has_decisions else {}
+    return {claim['id']: claim_result(
+        claim, entries[claim['id']], overrides.get(claim['id'], entries[claim['id']]['decision']),
+        'human' if claim['id'] in overrides else 'model', candidate['source']['content'])
+        for claim in candidate['claims']}
 
 
 def published(path, extract_config, review_config, rows):
@@ -51,16 +90,12 @@ def published(path, extract_config, review_config, rows):
     candidates = analysis.current(path, extract_config, rows)
     if not candidates:
         return result
-    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+    with override_connection(path) as db:
         for candidate in candidates:
-            entries = reviewed(tasks, candidate, review_config)
-            if entries is None:
+            decisions = effective(path, candidate, reviewed(tasks, candidate, review_config), review_config, connection=db)
+            if decisions is None:
                 continue
-            decisions = {key: entry['decision'] for key, entry in entries.items()}
-            has_decisions = db.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_human_decisions'").fetchone()
-            overrides = db.execute('SELECT claim_id,decision FROM knowledge_human_decisions WHERE context=? ORDER BY sequence', (_context(candidate, review_config),)) if has_decisions else []
-            decisions.update(dict(overrides))
-            accepted = [claim['conclusion'] for claim in candidate['claims'] if decisions.get(claim['id']) == 'accept' and not entries[claim['id']]['issues'] and claim['quote'].strip() and claim['quote'] in candidate['source']['content']]
+            accepted = [claim['conclusion'] for claim in candidate['claims'] if decisions[claim['id']]['publishable']]
             if accepted:
                 source = candidate['source']
                 content = '\n'.join(accepted)

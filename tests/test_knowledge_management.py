@@ -19,7 +19,7 @@ def test_unconfigured_database(client, monkeypatch):
     monkeypatch.setattr(settings, 'knowledge_db', None)
     response = client.get('/api/knowledge/materials')
     assert response.status_code == 503
-    assert '尚未配置' in response.json()['detail']
+    assert '尚未配置' in response.json()['detail']['message']
 
 
 def test_empty_read_without_credentials(client):

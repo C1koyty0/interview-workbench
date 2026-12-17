@@ -1,14 +1,18 @@
 # 技术知识资料管理
 
-在 `.env` 设置 `INTERVIEW_WORKBENCH_KNOWLEDGE_DB=local/knowledge.db` 并重启后端。路径相对于进程工作目录。导入只解析 PDF，不调用模型；模型加工须通过加工批次 API 显式发起。当前知识资料不接入 Planner，也没有独立管理页面。
+在 `.env` 设置 `INTERVIEW_WORKBENCH_KNOWLEDGE_DB=local/knowledge.db` 并重启后端。路径相对于进程工作目录。侧栏“知识库”提供资料导入、加工批次、人工复核与已发布知识浏览。导入只解析 PDF，不调用模型；模型加工须显式发起。当前知识资料不接入 Planner。
 
 ## 在线管理 API
 
-以下路径都以 `/api/knowledge` 为前缀。未配置知识库时返回 503。读取不需要模型凭据，也不会请求模型。材料库尚不存在或没有材料表时目录及发布读取返回空数组；损坏库返回中文错误，不作为空库处理。空目录、空发布及空审计读取不会创建数据库或数据表。
+以下路径都以 `/api/knowledge` 为前缀。未配置知识库时返回 503，JSON 响应为 `{"detail":{"code":"unconfigured","message":"尚未配置知识库"}}`；批次存储或恢复暂不可用也可能返回 503，但不带此代码，不能按状态码推断配置缺失。读取不需要模型凭据，也不会请求模型。材料库尚不存在或没有材料表时目录及发布读取返回空数组；损坏库返回中文错误，不作为空库处理。空目录、空发布、空批次及空审计读取不会创建数据库或数据表。
 
-- `POST /imports`：multipart `files` 上传 1 至 20 个 PDF，文件合计最多 50 MiB，含表单头和分隔符的完整请求最多 51 MiB，文件名须唯一且不包含路径；`replace` 默认为 false，已有资料时返回 409。显式 `replace=true` 请求原子全量替换，全部解析成功后才提交，保留人工修订和历史记录；归并映射必须继续有效，否则拒绝替换。返回 `{"imported": 条目数}`。
-- `GET /materials`：返回可见资料数组，仅包含 `id/name/domain/summary`。`GET /materials/{id}` 返回 `material/candidate/review`，包含原文、来源页码、当前候选结论与精确引文，以及完整有效的逐条复核；不存在的资料返回 404。支持可选查询参数 `review_model`。
+- `POST /imports`：multipart `files` 上传 1 至 20 个 PDF，文件合计最多 50 MiB，含表单头和分隔符的完整请求最多 51 MiB，文件名须唯一且不包含路径；`replace` 默认为 false，已有资料时返回 409。显式 `replace=true` 请求原子全量替换，不支持增量追加；全部解析成功后才提交，保留人工修订和历史记录；归并映射必须继续有效，否则拒绝替换。返回 `{"imported": 条目数}`。
+- 上传因已有资料而需要替换确认的 409 携带 `detail.code="replace_required"`；运行中批次和不兼容归并映射的 409 不携带此代码。客户端根据状态码和 `detail.code` 分支，展示 `detail.message` 中的中文原因。普通业务错误继续使用字符串 `detail`。
+- `GET /materials`：返回可见资料数组，保留 `id/name/domain/summary` 并附带 `status`，支持可选查询参数 `review_model`。`status` 为 `{extracted, reviewed, claims, accept, reject, uncertain, published}`：前两项表示是否有当前候选及完整有效复核；`claims` 为候选数；后三种决定的计数合并当前人工覆盖；`published` 为可发布候选数。没有候选时 `claims=0`，没有有效复核时四项决定及发布计数均为 0。
+- `GET /materials/{id}`：返回 `{material, candidate, review, effective}`，支持可选 `review_model`。`material` 包含原文与来源；普通资料使用 `source/page_start/page_end`，归并资料使用 `sources` 数组。`candidate` 为当前候选与精确引文，`review` 为完整有效的模型逐条复核，不存在时分别为 null；资料不存在返回 404。
+- 详情中的 `effective` 在没有当前完整有效复核时为 null，否则按候选 ID 返回 `{decision, origin, publishable, blockers}`。`decision` 是当前上下文最新人工决定或模型决定，`origin` 为 `human/model`。`publishable` 与 `/published` 使用同一准入规则；`blockers` 包含 `issues`（模型仍有问题）、`quote`（引文缺失、不是字符串、为空或不在原文），无阻断时为 `[]`。拒绝或待定即使没有阻断，也不会发布。
 - `POST /jobs`：JSON 指定非空 `ids` 或 `all=true`，两者互斥；`stage` 可选 `extract/review/all`，默认 extract，`review_model` 可选。该请求显式授权所选范围内的模型调用，返回 202；使用 `GET /jobs/{job_id}` 查询状态与进度。选择全部资料与运行全部阶段是独立维度。批次在服务端执行，重启后中断状态可见，重跑仍复用底层已成功的阶段结果。
+- `GET /jobs`：返回最近 20 个批次，按创建时间倒序，同一时间按写入顺序倒序；历史无时间记录排在有时间记录之后。每项为 `{id, state, stage, created, progress, error}`，其中 `created` 是 ISO-8601 UTC 文本，`stage` 为 `extract/review/all`；升级前记录的这两项为 null。无数据库或批次表返回 `[]`；读取旧表不迁移，进程首次为该库创建批次时，在独立写事务内初始化表并补齐旧列。初始化成功后按路径、设备号和 inode 复用结果，初始化失败可重试。进度只包含整数 `completed/total` 及对象 `counts`，`counts` 的每个阶段对应一个整数计数对象，布尔值不算整数。JSON、结构或数值类型损坏时该项 `progress=null`，`error` 包含中文说明，其余项仍正常返回。
 - `GET /published`：返回当前准入的知识数组，支持可选 `review_model`。仅有当前完整有效复核、无阻断问题且引文有效的接受结论可发布。
 - `POST /decisions`：JSON 提供 `claim_id`、`decision`（accept/reject/uncertain）、`reason`、`actor` 及可选 `review_model`。禁止未知字段；理由及操作者不能为空，长度分别最多 4000 和 200 字符，候选 ID 最多 256 字符。沿用完整复核与引文校验，不能通过人工接受绕过准入。`GET /decisions?claim_id=...` 按追加顺序返回审计记录，省略参数读取全部历史。
 
@@ -20,6 +24,7 @@
 curl -F 'files=@material.pdf' http://localhost:8000/api/knowledge/imports
 curl http://localhost:8000/api/knowledge/materials
 curl -H 'Content-Type: application/json' -d '{"all":true,"stage":"all"}' http://localhost:8000/api/knowledge/jobs
+curl http://localhost:8000/api/knowledge/jobs
 curl http://localhost:8000/api/knowledge/jobs/JOB_ID
 curl http://localhost:8000/api/knowledge/materials/MATERIAL_ID
 curl http://localhost:8000/api/knowledge/published
@@ -27,7 +32,15 @@ curl -H 'Content-Type: application/json' -d '{"claim_id":"CLAIM_ID","decision":"
 curl http://localhost:8000/api/knowledge/decisions
 ```
 
-已有资料时显式增加 multipart `replace=true` 才会全量替换。加工指定资料使用 `{"ids":["MATERIAL_ID"],"stage":"review","review_model":"REVIEW_MODEL"}`；省略 `review_model` 时沿用提炼模型及同一端点。指定其他复核模型后，查询详情、读取发布结果和提交人工决定时也应传入相同的 `review_model`，否则会按默认模型查找复核记录。
+已有资料时显式增加 multipart `replace=true` 才会全量替换。加工指定资料使用 `{"ids":["MATERIAL_ID"],"stage":"review","review_model":"REVIEW_MODEL"}`；省略 `review_model` 时沿用提炼模型及同一端点。指定其他复核模型后，查询目录、详情、读取发布结果和提交人工决定时也应传入相同的 `review_model`，否则会按默认模型查找复核记录。审计读取保留跨上下文历史，不按复核模型过滤。
+
+## 知识库管理页面
+
+- “资料与复核”支持领域、状态筛选与批次勾选；右侧显示原文、文件和页码、候选、模型复核及人工生效结果。人工决定初始不预选，必须显式选择后才能保存；刷新同一候选不会改写决定或理由草稿，仅候选 ID、复核模型变化或本条保存成功时重置。刷新后新增阻断仍会禁止接受，并显示原因。没有当前候选或有效复核时，先到“导入与加工”执行对应阶段；审计历史按需展开。
+- “导入与加工”先在浏览器检查 PDF 数量、扩展名、总大小及文件名唯一性。首次上传不带 `replace`；仅 409 携带 `replace_required` 代码时显示全量替换确认，确认后再发 `replace=true`。运行中批次及归并映射冲突仅显示服务端错误，不提供替换入口。
+- 批次选择全部或勾选资料及加工阶段，启动前确认资料数量、阶段和模型预算。页面提交确认时冻结的资料 ID；“全部资料”指当时加载的可见资料，不包括确认后由其他调用方新增的资料。创建成功即直接追踪返回的批次，不依赖目录或发布读取成功。每 2 秒查询状态，到达成功、失败或中断后停止并刷新资料及发布结果；重新进入页面从最近批次恢复查询，离开页面停止轮询。
+- 目录、发布和批次分别加载与报错。读取请求 15 秒超时，上传不套用此短超时；查询单批次遇到 404 时改用最近批次列表对账。连续五次状态查询失败后停止，明确显示“状态未知”并提供重新查询按钮；无法确认是否仍有运行批次时禁止导入和启动其他批次。
+- “已发布”按领域展示当前准入知识。页首只设置可选复核模型，保存在浏览器 `localStorage`；切换复核模型会重新加载数据。页面不采集操作者，人工决定固定以 `local` 写入既有 `actor` 字段。仅收到 `unconfigured` 代码才显示配置提示，其他 503 保留页面并显示具体错误。
 
 ## 加工批次与阶段任务
 
@@ -39,7 +52,7 @@ curl http://localhost:8000/api/knowledge/decisions
 
 例如，选择 A、B 两份资料执行 `stage=all`，会创建一个加工批次。两份资料都成功提取后，各自再进入复核，共涉及四个阶段任务。如果只有 B 复核失败，重新提交会创建新批次，复用其余三个成功结果，只需再次调用模型复核 B。批次进度按资料计数，`completed` 包括已处理但失败的资料。
 
-创建批次返回 `id/state`，查询返回 `id/state/progress/error`。状态为 `running`、`succeeded`、`failed` 或 `interrupted`；进度包含 `completed`、`total` 和按阶段统计的 `counts`。相同输入及契约的在途请求复用同一批次 ID，其他加工请求返回 409。服务采用单进程后台线程，不支持多进程或多副本共同调度。批次运行中不能替换资料。
+创建批次返回 `id/state`，单批次查询与列表项均返回 `id/state/stage/created/progress/error`。状态为 `running`、`succeeded`、`failed` 或 `interrupted`；进度包含 `completed`、`total` 和按阶段统计的 `counts`。单批次进度损坏仍返回错误，列表按行隔离损坏。相同输入及契约的在途请求复用同一批次 ID，其他加工请求返回 409。服务采用单进程后台线程，不支持多进程或多副本共同调度。批次运行中不能替换资料。
 
 服务启动时将遗留的运行中批次标为 `interrupted`。失败或中断后可重新提交相同范围与阶段。阶段任务的旧租约过期后才能重新领取。请求模型期间不持有写事务，续租及条件提交防止迟到结果覆盖。供应商收到请求后进程退出可能产生重复费用，不能保证供应商恰好执行一次。
 

@@ -31,7 +31,7 @@ router.add_api_route('/imports', import_materials, methods=['POST'], route_class
 
 def database() -> Path:
     if settings.knowledge_db is None:
-        raise HTTPException(503, '尚未配置知识库')
+        raise HTTPException(503, {'code': 'unconfigured', 'message': '尚未配置知识库'})
     return settings.knowledge_db
 
 
@@ -58,8 +58,32 @@ def _current(materials: list[dict], config: LLMConfig) -> list[dict]:
 
 
 @router.get('/materials')
-def materials() -> list[dict]:
-    return [{key: row[key] for key in ('id', 'name', 'domain', 'summary')} for row in rows()]
+def materials(review_model: str | None = None) -> list[dict]:
+    sources = rows()
+    extract, reviewer = configs(review_model)
+    current = _current(sources, extract)
+    tasks = TaskHistory(database())
+    result = []
+    try:
+        candidates = {candidate['source']['id']: candidate for candidate in current}
+        if not sources:
+            return []
+        with publication.override_connection(database()) as db:
+            for source in sources:
+                candidate = candidates.get(source['id'])
+                entries = publication.reviewed(tasks, candidate, reviewer) if candidate else None
+                effective = publication.effective(database(), candidate, entries, reviewer, connection=db) if candidate else None
+                status = dict(extracted=candidate is not None, reviewed=effective is not None,
+                              claims=len(candidate['claims']) if candidate else 0,
+                              accept=0, reject=0, uncertain=0, published=0)
+                for entry in (effective or {}).values():
+                    status[entry['decision']] += 1
+                    status['published'] += int(entry['publishable'])
+                result.append({**{key: source[key] for key in ('id', 'name', 'domain', 'summary')},
+                               'status': status})
+    except (ValueError, TypeError, KeyError, sqlite3.Error):
+        raise HTTPException(500, '知识复核数据读取失败') from None
+    return result
 
 
 @router.get('/materials/{material_id}')
@@ -72,9 +96,10 @@ def material(material_id: str, review_model: str | None = None) -> dict:
     candidate = candidates[0] if candidates else None
     try:
         reviewed = publication.reviewed(TaskHistory(database()), candidate, reviewer) if candidate else None
+        effective = publication.effective(database(), candidate, reviewed, reviewer) if candidate else None
     except (ValueError, TypeError, KeyError, sqlite3.Error):
         raise HTTPException(500, '知识复核数据读取失败') from None
-    return dict(material=source, candidate=candidate, review=reviewed)
+    return dict(material=source, candidate=candidate, review=reviewed, effective=effective)
 
 
 @router.get('/published')
@@ -152,6 +177,16 @@ def create_job(body: JobRequest) -> dict:
         raise HTTPException(404, '知识资料不存在') from None
     except jobs.EmptySelection:
         raise HTTPException(422, '没有可加工的知识资料') from None
+    except jobs.JobStorageError as exc:
+        raise HTTPException(503, str(exc)) from None
+    except jobs.JobError as exc:
+        raise HTTPException(500, str(exc)) from None
+
+
+@router.get('/jobs')
+def list_jobs() -> list[dict]:
+    try:
+        return jobs.list_jobs(database())
     except jobs.JobStorageError as exc:
         raise HTTPException(503, str(exc)) from None
     except jobs.JobError as exc:

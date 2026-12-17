@@ -134,6 +134,7 @@ def test_unified_routes_and_upload_schema():
         ('post', '/api/knowledge/decisions'),
         ('get', '/api/knowledge/decisions'),
         ('post', '/api/knowledge/jobs'),
+        ('get', '/api/knowledge/jobs'),
         ('get', '/api/knowledge/jobs/{job_id}'),
     }
     operations = [(method, path) for path, item in schema['paths'].items()

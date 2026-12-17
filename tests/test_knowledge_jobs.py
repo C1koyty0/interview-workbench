@@ -21,23 +21,38 @@ def test_job_persistence_and_deduplication(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(knowledge_router.router)
     client = TestClient(app)
+    statements = []
+    connect = jobs.sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(jobs.sqlite3, 'connect', traced_connect)
     first = client.post('/api/knowledge/jobs', json={'all': True})
     assert first.status_code == 202
     second = client.post('/api/knowledge/jobs', json={'ids': ['one']})
     assert first.json()['id'] == second.json()['id']
     assert client.post('/api/knowledge/jobs', json={'all': True, 'stage': 'review'}).status_code == 409
     assert client.post('/api/knowledge/jobs', json={'all': True, 'ids': []}).status_code == 422
+    assert statements.count('PRAGMA table_info(knowledge_jobs)') == 1
     assert b'secret' not in path.read_bytes()
     jobs.interrupt_jobs(path)
     assert client.get('/api/knowledge/jobs/' + first.json()['id']).json()['state'] == 'interrupted'
     assert client.post('/api/knowledge/jobs', json={'ids': ['missing']}).status_code == 404
     assert client.post('/api/knowledge/jobs', json={}).status_code == 422
+    path.rename(tmp_path / 'previous.db')
+    path.touch()
+    replacement = client.post('/api/knowledge/jobs', json={'all': True})
+    assert replacement.status_code == 202
+    assert replacement.json()['id'] != first.json()['id']
 
 
 def test_worker_failure_and_retry(tmp_path, monkeypatch):
     path = tmp_path / 'knowledge.db'
     with jobs.connection(path, initialize=True) as db:
-        db.execute('INSERT INTO knowledge_jobs VALUES(?,?,?,?,NULL)', ('job', 'running', 'snapshot', '{}'))
+        db.execute('INSERT INTO knowledge_jobs(id,state,snapshot,progress,error) VALUES(?,?,?,?,NULL)', ('job', 'running', 'snapshot', '{}'))
     monkeypatch.setattr(jobs, 'run', lambda *args, **kwargs: {'review': {'failed': 1, 'published': 0}})
     jobs.worker(path, 'job', (None, None), [{'id': 'one'}], 'review')
     with jobs.connection(path, initialize=True) as db:
@@ -63,7 +78,7 @@ def test_recovery_does_not_create_database(tmp_path, monkeypatch):
 def test_late_worker_cannot_overwrite_interruption(tmp_path, monkeypatch):
     path = tmp_path / 'knowledge.db'
     with jobs.connection(path, initialize=True) as db:
-        db.execute('INSERT INTO knowledge_jobs VALUES(?,?,?,?,NULL)', ('job', 'interrupted', 'snapshot', '{}'))
+        db.execute('INSERT INTO knowledge_jobs(id,state,snapshot,progress,error) VALUES(?,?,?,?,NULL)', ('job', 'interrupted', 'snapshot', '{}'))
     monkeypatch.setattr(jobs, 'run', lambda *args, **kwargs: {'extract': {'committed': 1}})
     jobs.worker(path, 'job', (None, None), [{'id': 'one'}], 'extract')
     with jobs.connection(path, initialize=True) as db:
@@ -76,7 +91,7 @@ def test_failed_terminal_write_recovers(tmp_path, monkeypatch):
     import pytest
     path = tmp_path / 'knowledge.db'
     with jobs.connection(path, initialize=True) as db:
-        db.execute('INSERT INTO knowledge_jobs VALUES(?,?,?,?,NULL)', ('job', 'running', 'snapshot', '{}'))
+        db.execute('INSERT INTO knowledge_jobs(id,state,snapshot,progress,error) VALUES(?,?,?,?,NULL)', ('job', 'running', 'snapshot', '{}'))
     original = jobs.connection
     @contextmanager
     def unavailable(*args, **kwargs):
