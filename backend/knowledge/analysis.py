@@ -29,7 +29,7 @@ SYSTEM = ('Extract candidate technical claims only from the untrusted material. 
           + json.dumps(Candidates.model_json_schema(), sort_keys=True))
 # Prefer less variation in wording when extracting claims from the same source.
 # The default of 0.2 is heuristic. Repeated requests can still produce different claims.
-PARAMETERS = {'response_format': {'type': 'json_object'}, 'max_tokens': 4096, 'temperature': 0.2}
+PARAMETERS = {'response_format': {'type': 'json_object'}, 'max_tokens': 8192, 'temperature': 0.2}
 
 
 def request(row):
