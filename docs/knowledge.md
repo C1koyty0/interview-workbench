@@ -9,8 +9,8 @@
 - `POST /imports`：multipart `files` 上传 1 至 20 个 PDF，文件合计最多 50 MiB，含表单头和分隔符的完整请求最多 51 MiB，文件名须唯一且不包含路径；`replace` 默认为 false，已有资料时返回 409。显式 `replace=true` 请求原子全量替换，不支持增量追加；全部解析成功后才提交，保留人工修订和历史记录；归并映射必须继续有效，否则拒绝替换。返回 `{"imported": 条目数}`。
 - 上传因已有资料而需要替换确认的 409 携带 `detail.code="replace_required"`；运行中批次和不兼容归并映射的 409 不携带此代码。客户端根据状态码和 `detail.code` 分支，展示 `detail.message` 中的中文原因。普通业务错误继续使用字符串 `detail`。
 - `GET /materials`：返回可见资料数组，保留 `id/name/domain/summary` 并附带 `status`，支持可选查询参数 `review_model`。`status` 为 `{extracted, reviewed, claims, accept, reject, uncertain, published}`：前两项表示是否有当前候选及完整有效复核；`claims` 为候选数；后三种决定的计数合并当前人工覆盖；`published` 为可发布候选数。没有候选时 `claims=0`，没有有效复核时四项决定及发布计数均为 0。
-- `GET /materials/{id}`：返回 `{material, candidate, review, effective}`，支持可选 `review_model`。`material` 包含原文与来源；普通资料使用 `source/page_start/page_end`，归并资料使用 `sources` 数组。`candidate` 为当前候选与精确引文，`review` 为完整有效的模型逐条复核，不存在时分别为 null；资料不存在返回 404。
-- 详情中的 `effective` 在没有当前完整有效复核时为 null，否则按候选 ID 返回 `{decision, origin, publishable, blockers}`。`decision` 是当前上下文最新人工决定或模型决定，`origin` 为 `human/model`。`publishable` 与 `/published` 使用同一准入规则；`blockers` 包含 `issues`（模型仍有问题）、`quote`（引文缺失、不是字符串、为空或不在原文），无阻断时为 `[]`。拒绝或待定即使没有阻断，也不会发布。
+- `GET /materials/{id}`：返回 `{material, candidate, review, effective}`，支持可选 `review_model`。`material` 包含原文与来源；普通资料使用 `source/page_start/page_end`，归并资料使用 `sources` 数组。`candidate` 为当前候选与模型引文，`review` 为完整有效的模型逐条复核，不存在时分别为 null；资料不存在返回 404。
+- 详情中的 `effective` 在没有当前完整有效复核时为 null，否则按候选 ID 返回 `{decision, origin, publishable, blockers}`。`decision` 是当前上下文最新人工决定或模型决定，`origin` 为 `human/model`。`publishable` 与 `/published` 使用同一准入规则；`blockers` 包含 `issues`（模型仍有问题）、`quote`（引文缺失、不是字符串或为空），无阻断时为 `[]`。拒绝或待定即使没有阻断，也不会发布。
 - `POST /jobs`：JSON 指定非空 `ids` 或 `all=true`，两者互斥；`stage` 可选 `extract/review/all`，默认 extract，`review_model` 可选。该请求显式授权所选范围内的模型调用，返回 202；使用 `GET /jobs/{job_id}` 查询状态与进度。选择全部资料与运行全部阶段是独立维度。批次在服务端执行，重启后中断状态可见，重跑仍复用底层已成功的阶段结果。
 - `GET /jobs`：返回最近 20 个批次，按创建时间倒序，同一时间按写入顺序倒序；历史无时间记录排在有时间记录之后。每项为 `{id, state, stage, created, progress, error}`，其中 `created` 是 ISO-8601 UTC 文本，`stage` 为 `extract/review/all`；升级前记录的这两项为 null。无数据库或批次表返回 `[]`；读取旧表不迁移，进程首次为该库创建批次时，在独立写事务内初始化表并补齐旧列。初始化成功后按路径、设备号和 inode 复用结果，初始化失败可重试。进度只包含整数 `completed/total` 及对象 `counts`，`counts` 的每个阶段对应一个整数计数对象，布尔值不算整数。JSON、结构或数值类型损坏时该项 `progress=null`，`error` 包含中文说明，其余项仍正常返回。
 - `GET /published`：返回当前准入的知识数组，支持可选 `review_model`。仅有当前完整有效复核、无阻断问题且引文有效的接受结论可发布。
@@ -102,10 +102,12 @@ ON CONFLICT(id) DO UPDATE SET summary = excluded.summary;
 
 ## 复核、人工决定与准入
 
-提炼只生成候选，精确引文证明来源，不能证明结论正确。模型复核逐条返回 accept、reject 或 uncertain；缺失、重复或未知候选 ID 使整份复核无效。当前有效资料、候选和复核契约共同决定当前结果，发布只包含接受且没有阻断问题的结论。
+提炼只生成候选，模型引文未经逐字子串验证，不能证明来源一致或结论正确。模型复核逐条返回 accept、reject 或 uncertain；缺失、重复或未知候选 ID 使整份复核无效。当前有效资料、候选和复核契约共同决定当前结果，发布只包含接受且没有阻断问题的结论。
 
 人工决定追加保存操作者、理由及上下文，不修改模型历史。必须存在当前候选和完整有效的模型复核；有非空 issues 或无有效引文时不能强制接受。原文或候选改变使旧人工决定失效；仅复核契约改变仍保留人工决定，但必须取得新契约的完整有效复核并通过相同准入检查。审计记录保留历史，不代表当前仍生效。
 
 管理接口仅面向本机可信访问，当前没有用户身份认证与授权隔离。actor 是调用方自报的审计标签，不代表已验证身份。升级前备份知识数据库与同名主题映射；现有材料、人工修订、阶段缓存与审计保留，原命令入口已移除，改用上述 HTTP API。部署仍须保持单服务进程。
 
 提炼与逐要点复核的固定 `max_tokens` 分别为 8192 和 16384，由各阶段请求参数负责。预算参与既有契约缓存键计算，因此新预算不会命中旧预算的成功缓存；旧缓存和历史记录保留，无需数据迁移或清理。当前候选及其复核需重新加工，并继续遵循既有当前结果查询与发布准入规则；调整预算不会自动触发加工，也不改变截断响应的失败处理。
+
+提炼保留引文字符串类型、长度与非空检查，发布准入保留非空字符串检查；两处均不再要求引文为原文逐字子串，不执行模糊匹配。历史候选按相同准入即时投影，无需迁移或自动模型调用；提示词、预算和缓存键保持原样。
