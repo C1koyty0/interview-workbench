@@ -36,7 +36,7 @@ def decide(path, extract_config, review_config, rows, claim_id, decision, reason
     if entries is None:
         raise ValueError('current complete review required')
     claim = next(c for c in matches[0]['claims'] if c['id'] == claim_id)
-    if decision == 'accept' and claim_result(claim, entries[claim_id], decision, 'human', matches[0]['source']['content'])['blockers']:
+    if decision == 'accept' and claim_result(claim, entries[claim_id], decision, 'human')['blockers']:
         raise ValueError('accept has unresolved issues or invalid evidence')
     context = _context(matches[0], review_config)
     with decision_connection(path, connection) as db:
@@ -45,13 +45,13 @@ def decide(path, extract_config, review_config, rows, claim_id, decision, reason
         return dict(sequence=cursor.lastrowid, claim_id=claim_id, decision=decision, reason=reason.strip(), actor=actor.strip())
 
 
-def claim_result(claim: dict, entry: dict, decision: str, origin: str, content: str) -> dict:
+def claim_result(claim: dict, entry: dict, decision: str, origin: str) -> dict:
     """Keep admission and its explanations identical for every projection."""
     blockers = []
     if entry['issues']:
         blockers.append('issues')
     quote = claim.get('quote')
-    if not isinstance(quote, str) or not quote.strip() or quote not in content:
+    if not isinstance(quote, str) or not quote.strip():
         blockers.append('quote')
     return dict(decision=decision, origin=origin, publishable=decision == 'accept' and not blockers,
                 blockers=blockers)
@@ -79,7 +79,7 @@ def effective(path: Path, candidate: dict, entries: dict | None, config: LLMConf
             (_context(candidate, config),))) if has_decisions else {}
     return {claim['id']: claim_result(
         claim, entries[claim['id']], overrides.get(claim['id'], entries[claim['id']]['decision']),
-        'human' if claim['id'] in overrides else 'model', candidate['source']['content'])
+        'human' if claim['id'] in overrides else 'model')
         for claim in candidate['claims']}
 
 

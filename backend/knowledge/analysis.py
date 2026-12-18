@@ -2,7 +2,7 @@
 
 Each material is a separate unit of work. A lease limits concurrent requests,
 while a conditional commit prevents a late response from replacing a newer one.
-Matching a quote proves provenance only. Publication requires separate review.
+Model quotes remain unverified evidence. Publication requires separate review.
 """
 
 import json
@@ -104,7 +104,7 @@ def analyze(path, config, rows, *, complete=None):
         parsed = Candidates.model_validate(parse_json_object(content))
         if len({c.conclusion.strip() for c in parsed.claims}) != len(parsed.claims):
             raise ValueError('duplicate_claims')
-        if any(c.quote not in row['content'] or not c.conclusion.strip() or not c.quote.strip() for c in parsed.claims):
+        if any(not c.conclusion.strip() or not c.quote.strip() for c in parsed.claims):
             raise ValueError('unsupported_quote')
         result = {'source': row, 'claims': [dict(id=digest([key, i, c.model_dump()]), **c.model_dump())
                    for i, c in enumerate(parsed.claims)], 'version': 1}

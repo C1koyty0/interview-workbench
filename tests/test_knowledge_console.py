@@ -216,7 +216,7 @@ def test_effective_projection_matches_publication_and_human_overrides(console, m
         claim_id=claims[-1]['id'], decision='accept', actor='审核人', reason='不能绕过问题')).status_code == 422
 
 
-@pytest.mark.parametrize('quote', [' ', 'not in source'])
+@pytest.mark.parametrize('quote', [' ', None, 123, 'missing'])
 def test_invalid_cached_quote_is_explained_and_never_published(console, monkeypatch, quote):
     client, path, config = console
     material_id = upload(client)
@@ -224,7 +224,10 @@ def test_invalid_cached_quote_is_explained_and_never_published(console, monkeypa
     process(client, 'extract')
     detail_url = '/api/knowledge/materials/' + material_id
     candidate = client.get(detail_url).json()['candidate']
-    candidate['claims'][0]['quote'] = quote
+    if quote == 'missing':
+        del candidate['claims'][0]['quote']
+    else:
+        candidate['claims'][0]['quote'] = quote
     with sqlite3.connect(path) as db:
         db.execute("UPDATE knowledge_tasks SET result=? WHERE stage='extract'", (json.dumps(candidate),))
     # Model transport normally prevents this; old or damaged cached candidates must still fail admission.
@@ -421,3 +424,31 @@ def test_override_reads_share_one_read_only_connection(console, monkeypatch, rou
     assert len(response.json()) == 3
     assert len(opened) == 1 and len(borrowed) == 3
     assert all(db is opened[0] for db in borrowed)
+
+
+@pytest.mark.parametrize('quote', ['Example\nPDF', 'Synthetic non-source quote'])
+def test_nonliteral_model_quote_can_be_reviewed_and_accepted(console, monkeypatch, quote):
+    client, _, _ = console
+    material_id = upload(client)
+
+    def complete(config, request):
+        payload = json.loads(request.messages[-1]['content'])
+        result = ({'claims': [dict(conclusion='Synthetic conclusion', quote=quote)]}
+                  if 'claims' not in payload else {'decisions': [dict(
+                      id=payload['claims'][0]['id'], decision='uncertain', reason='Synthetic review', issues=[])]})
+        return transport.ChatResponse({'content': json.dumps(result)}, 'stop', {}, config.model, None)
+
+    monkeypatch.setattr(transport, 'complete', complete)
+    process(client)
+    detail_url = '/api/knowledge/materials/' + material_id
+    detail = client.get(detail_url).json()
+    claim = detail['candidate']['claims'][0]
+    assert claim['quote'] == quote
+    assert quote not in detail['material']['content']
+    assert client.get('/api/knowledge/published').json() == []
+    response = client.post('/api/knowledge/decisions', json=dict(
+        claim_id=claim['id'], decision='accept', actor='Synthetic reviewer', reason='Synthetic check'))
+    assert response.status_code == 200, response.text
+    assert client.get(detail_url).json()['effective'][claim['id']]['publishable'] is True
+    assert client.get('/api/knowledge/published').json()[0]['content'] == 'Synthetic conclusion'
+    assert client.get('/api/knowledge/materials').json()[0]['status']['published'] == 1

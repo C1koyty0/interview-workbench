@@ -21,7 +21,7 @@ def test_projection_and_human_override(tmp_path, monkeypatch):
     assert publication.published(path, cfg, SimpleNamespace(model='two'), []) == []
     publication.decide(path, cfg, cfg, [], 'b', 'accept', 'verified', actor='reviewer')
     assert publication.published(path, cfg, cfg, [])[0]['content'] == 'rejected'
-    candidate['claims'][1]['quote'] = 'missing'
+    candidate['claims'][1]['quote'] = ' '
     assert publication.published(path, cfg, cfg, []) == [{'id': 's', 'name': 'name', 'domain': 'db', 'summary': 'safe conclusion', 'content': 'safe conclusion'}]
 
 

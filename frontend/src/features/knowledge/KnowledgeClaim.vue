@@ -94,7 +94,7 @@ onBeforeUnmount(() => {
 <template>
   <article class="claim">
     <h3>{{ claim.conclusion }}</h3>
-    <p class="muted">精确引文</p>
+    <p class="muted">模型引文</p>
     <blockquote>{{ claim.quote }}</blockquote>
     <p><strong>模型复核：</strong>{{ decisionLabels[review.decision] }} · {{ review.reason }}</p>
     <p v-if="review.issues.length"><strong>问题：</strong>{{ review.issues.join('；') }}</p>
@@ -102,7 +102,7 @@ onBeforeUnmount(() => {
       <span class="badge" :class="effective.publishable ? 'complete' : 'pending'">{{ effective.publishable ? '已发布' : '未发布' }}</span>
     </p>
     <p v-if="effective.blockers.length" class="inline-error">
-      不能接受：{{ effective.blockers.map(code => code === 'issues' ? '模型复核仍有阻断问题' : '引文为空或不在原文中').join('；') }}。
+      不能接受：{{ effective.blockers.map(code => code === 'issues' ? '模型复核仍有阻断问题' : '引文缺失或格式无效').join('；') }}。
     </p>
     <form @submit.prevent="submit">
       <label>人工决定

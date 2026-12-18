@@ -116,7 +116,7 @@ def test_invalid_outputs_and_contract_invalidation(tmp_path):
     from dataclasses import replace
     path = tmp_path/'k.db'
     payloads = [None, '', '{', json.dumps({'claims': []}),
-                json.dumps({'claims': [{'conclusion':'x','quote':'missing'}]}),
+                json.dumps({'claims': [{'conclusion':'x','quote':' '}]}),
                 json.dumps({'claims': [{'conclusion':'x','quote':'Evidence'}, {'conclusion':' x ','quote':'Evidence'}]})]
     for content in payloads:
         response = ChatResponse({'content': content}, 'stop', {}, 'actual', None)
@@ -248,7 +248,7 @@ def test_failure_reasons_are_safe_fixed_categories(tmp_path):
     responses = [
         (ChatResponse({'content': 'secret bad payload'}, 'length', {}, 'm', None), 'incomplete'),
         (ChatResponse({'content': 'secret bad payload'}, 'stop', {}, 'm', None), 'schema'),
-        (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'missing'}]})}, 'stop', {}, 'm', None), 'unsupported_quote'),
+        (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':' '}]})}, 'stop', {}, 'm', None), 'unsupported_quote'),
         (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'Evidence'}]*2})}, 'stop', {}, 'm', None), 'duplicate_claims')]
     for response, reason in responses:
         assert analyze(path, CONFIG, [ROW], complete=lambda *_: response)['failed'] == 1
