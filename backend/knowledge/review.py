@@ -38,7 +38,7 @@ def request(candidate):
     payload = {'source': {k: source[k] for k in ('name', 'domain', 'content')},
                'claims': candidate['claims']}
     return transport.ChatRequest([{'role': 'system', 'content': SYSTEM},
-        {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}], PARAMETERS.copy())
+        {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}], PARAMETERS.copy(), capture_content=False)
 
 
 def work_key(candidate, config):

@@ -16,19 +16,20 @@ def record_failure(*, stage: str, request=None, response=None, error=None,
                    model: str | None = None, context: dict | None = None,
                    secrets: tuple[str, ...] = (), raw_response: str | None = None) -> str | None:
     """写入脱敏后的诊断材料并返回关联 ID，记录失败时返回 None。"""
+    restricted = request is not None and not request.capture_content
     artifact_id = uuid.uuid4().hex
     payload = {
         'id': artifact_id, 'created_at': datetime.now(timezone.utc).isoformat(),
         'stage': stage, 'context': context or {}, 'model': model,
-        'request': asdict(request) if request else None,
-        'response': asdict(response) if response else None,
-        'raw_response': raw_response, 'exception_type': type(error).__name__ if error else None,
+        'request': asdict(request) if request and not restricted else None,
+        'response': asdict(response) if response and not restricted else None,
+        'raw_response': None if restricted else raw_response, 'exception_type': type(error).__name__ if error else None,
         'category': getattr(error, 'category', None), 'http_status': getattr(error, 'status_code', None),
     }
     # Validation diagnostics identify fields/JSON positions without duplicating sensitive input.
-    if isinstance(error, json.JSONDecodeError):
+    if not restricted and isinstance(error, json.JSONDecodeError):
         payload['parse_error'] = {'message': error.msg, 'line': error.lineno, 'column': error.colno, 'position': error.pos}
-    elif callable(getattr(error, 'errors', None)):
+    elif not restricted and callable(getattr(error, 'errors', None)):
         payload['validation_errors'] = [{'location': list(e['loc']), 'type': e['type']} for e in error.errors()]
     try:
         secret_values = tuple(value for value in (*secrets, settings.openai_api_key, settings.phoenix_registry_key) if value)

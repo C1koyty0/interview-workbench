@@ -39,6 +39,9 @@ class Tasks(TaskHistory):
                 token TEXT PRIMARY KEY, material TEXT, input_hash TEXT, stage TEXT, contract TEXT,
                 started REAL, expires REAL, state TEXT, model TEXT, usage TEXT, error TEXT)""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS knowledge_attempt_diagnostics(
+                token TEXT PRIMARY KEY, diagnostics TEXT NOT NULL)""")
+
     def connection(self):
         return closing(sqlite3.connect(self.path, timeout=30))
 
@@ -57,10 +60,10 @@ class Tasks(TaskHistory):
             db.execute("""INSERT INTO knowledge_tasks VALUES(?,?,?,?,'running',?,?,NULL)
                 ON CONFLICT(material,input_hash,stage,contract) DO UPDATE SET
                 state='running',token=excluded.token,expires=excluded.expires,result=NULL""", (*key, token, now+lease))
-            db.execute("INSERT INTO knowledge_attempts VALUES(?,?,?,?,?,?,?,'running',NULL,NULL,NULL)", (token, *key, now, now+lease))
+            db.execute("INSERT INTO knowledge_attempts(token,material,input_hash,stage,contract,started,expires,state,model,usage,error) VALUES(?,?,?,?,?,?,?,'running',NULL,NULL,NULL)", (token, *key, now, now+lease))
             return 'claimed', token
 
-    def finish(self, key: tuple[str, str, str, str], token: str, *, result: dict | None = None, model: str | None = None, usage: dict | None = None, error: str | None = None, now: float | None = None) -> bool:
+    def finish(self, key: tuple[str, str, str, str], token: str, *, result: dict | None = None, model: str | None = None, usage: dict | None = None, error: str | None = None, diagnostics: dict | None = None, now: float | None = None) -> bool:
         state = 'failed' if error else 'succeeded'
         with self.connection() as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -69,8 +72,10 @@ class Tasks(TaskHistory):
             updated = db.execute("""UPDATE knowledge_tasks SET state=?,result=? WHERE material=? AND input_hash=?
                 AND stage=? AND contract=? AND token=? AND state='running' AND expires>?""",
                 (state, json.dumps(result) if result is not None else None, *key, token, now)).rowcount
-            db.execute("UPDATE knowledge_attempts SET state=?,model=?,usage=?,error=? WHERE token=? AND material=? AND input_hash=? AND stage=? AND contract=? AND state='running'",
-                       (state if updated == 1 else 'discarded', model, json.dumps(usage) if usage else None, error, token, *key))
+            attempt_updated = db.execute("UPDATE knowledge_attempts SET state=?,model=?,usage=?,error=? WHERE token=? AND material=? AND input_hash=? AND stage=? AND contract=? AND state='running'",
+                       (state if updated == 1 else 'discarded', model, json.dumps(usage) if usage else None, error, token, *key)).rowcount
+            if attempt_updated == 1 and diagnostics is not None:
+                db.execute("INSERT INTO knowledge_attempt_diagnostics VALUES(?,?)", (token, json.dumps(diagnostics)))
             return updated == 1
 
     def renew(self, key: tuple[str, str, str, str], token: str, lease: float) -> bool:

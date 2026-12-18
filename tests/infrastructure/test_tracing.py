@@ -133,3 +133,27 @@ def test_prompt_reference_diagnostics_redact_nested_tuple_credentials(tmp_path, 
     artifact = llm_diagnostics.record_failure(stage='test', request=request, secrets=('model-private',))
     content = (tmp_path / 'llm-failures' / (artifact + '.json')).read_text()
     assert 'registry-private' not in content and 'model-private' not in content
+
+
+def test_metadata_only_transport_trace(spans, monkeypatch):
+    import httpx
+    from tests.llm.mock_http import mock_http
+
+    mock_http(monkeypatch, lambda _: httpx.Response(200, json={
+        'choices': [{'message': {'content': 'PRIVATE_OUTPUT', 'refusal': 'PRIVATE_REFUSAL',
+                                 'reasoning_content': 'PRIVATE_REASONING'}, 'finish_reason': 'PRIVATE_FINISH'}],
+        'usage': {'completion_tokens': 12, 'completion_tokens_details': {'reasoning_tokens': 8}},
+        'model': 'PRIVATE_MODEL',
+    }))
+    llm.complete(LLMConfig('https://example.test/v1', 'PRIVATE_KEY', 'model'),
+                 ChatRequest([{'role': 'system', 'content': 'PRIVATE_SYSTEM'},
+                              {'role': 'user', 'content': 'PRIVATE_INPUT'}], {'max_tokens': 4096},
+                             capture_content=False))
+    result = spans.get_finished_spans()[-1]
+    attrs = dict(result.attributes)
+    assert 'PRIVATE' not in json.dumps(attrs)
+    assert 'llm.prompt_content.hash' not in attrs
+    assert 'input.value' not in attrs and 'output.value' not in attrs
+    assert attrs['llm.finish_reason'] == 'other'
+    assert attrs['llm.token_count.reasoning'] == 8
+    assert attrs['llm.token_count.completion'] == 12

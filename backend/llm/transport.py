@@ -32,6 +32,7 @@ class ChatRequest:
     messages: list[dict[str, Any]]
     parameters: dict[str, Any] = field(default_factory=dict)
     prompt_refs: tuple[dict[str, Any], ...] = ()
+    capture_content: bool = True
 
 
 @dataclass(frozen=True)
@@ -64,10 +65,12 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
 
     with span('llm.chat', 'LLM', {'llm.model_name': config.model}) as current:
         current.set_attribute('input.mime_type', 'application/json')
-        current.set_attribute('input.value', safe_json(request.messages, config.api_key))
+        if request.capture_content:
+            current.set_attribute('input.value', safe_json(request.messages, config.api_key))
         current.set_attribute('llm.invocation_parameters', safe_json(request.parameters, config.api_key))
-        prompt = safe_json([m for m in request.messages if m.get('role') == 'system'], config.api_key)
-        current.set_attribute('llm.prompt_content.hash', text_digest(prompt))
+        if request.capture_content:
+            prompt = safe_json([m for m in request.messages if m.get('role') == 'system'], config.api_key)
+            current.set_attribute('llm.prompt_content.hash', text_digest(prompt))
         if request.prompt_refs:
             current.set_attribute('prompt.references', safe_json(request.prompt_refs, config.api_key))
             primary = request.prompt_refs[0]
@@ -85,15 +88,20 @@ def complete(config: LLMConfig, request: ChatRequest) -> ChatResponse:
                            secrets=(config.api_key,))
             raise
         current.set_attribute('output.mime_type', 'application/json')
-        current.set_attribute('output.value', safe_json(response.message, config.api_key))
+        if request.capture_content:
+            current.set_attribute('output.value', safe_json(response.message, config.api_key))
         if response.finish_reason:
-            current.set_attribute('llm.finish_reason', response.finish_reason)
+            current.set_attribute('llm.finish_reason', response.finish_reason if request.capture_content else safe_finish_reason(response.finish_reason))
         for key, attr in [('prompt_tokens', 'llm.token_count.prompt'), ('completion_tokens', 'llm.token_count.completion'),
                           ('total_tokens', 'llm.token_count.total'),
                           ('prompt_cache_hit_tokens', 'llm.token_count.prompt_cache_hit'),
                           ('prompt_cache_miss_tokens', 'llm.token_count.prompt_cache_miss')]:
             if type(response.usage.get(key)) is int:
                 current.set_attribute(attr, response.usage[key])
+        details = response.usage.get('completion_tokens_details')
+        reasoning = details.get('reasoning_tokens') if isinstance(details, dict) else None
+        if type(reasoning) is int and reasoning >= 0:
+            current.set_attribute('llm.token_count.reasoning', reasoning)
         return response
 
 
@@ -158,7 +166,7 @@ def _record_transport_response(config, request, response, error):
     from backend.llm.diagnostics import record_failure
 
     record_failure(stage='transport.response', request=request, error=error, model=config.model,
-                   secrets=(config.api_key,), raw_response=response.text,
+                   secrets=(config.api_key,), raw_response=response.text if request.capture_content else None,
                    context={'network_attempt': 1 + int(response.request.headers.get('x-stainless-retry-count', 0))})
 
 
@@ -187,3 +195,33 @@ def _decode_response(response: httpx.Response) -> ChatResponse:
         return ChatResponse(message, reason, usage, model, response.headers.get("x-request-id"))
     except (ValueError, TypeError):
         raise LLMError("protocol") from None
+
+
+def safe_finish_reason(reason: str | None) -> str | None:
+    """Limit persisted provider termination metadata to known protocol values."""
+    return reason if reason in {None, "stop", "length", "content_filter", "tool_calls", "function_call"} else "other"
+
+
+class GenerationError(Exception):
+    """A completed model call that did not yield usable text."""
+
+    def __init__(self, category: str):
+        self.category = category
+        super().__init__(category)
+
+
+def require_content(response: ChatResponse) -> str:
+    """Return text from a normal stop, or raise a stable generation error."""
+    reason = response.finish_reason
+    if reason == 'content_filter':
+        raise GenerationError('content_filter')
+    if response.message.get('refusal'):
+        raise GenerationError('refusal')
+    if reason == 'length':
+        raise GenerationError('truncated')
+    content = response.content
+    if not isinstance(content, str) or not content.strip():
+        raise GenerationError('empty_response')
+    if reason != 'stop':
+        raise GenerationError('unexpected_finish')
+    return content

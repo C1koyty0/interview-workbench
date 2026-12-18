@@ -44,7 +44,9 @@ def test_lease_recovery_and_late_outcomes(tmp_path):
     assert tasks.claim(key, 10, now=9)[0] == 'skipped'
     _, second = tasks.claim(key, 10, now=11)
     assert not tasks.finish(key, first, result={'old': 1}, now=12)
-    assert not tasks.finish(key, first, error='late', now=12)
+    assert not tasks.finish(key, first, error='late', diagnostics={'finish_reason': 'length'}, now=12)
+    with tasks.connection() as db:
+        assert db.execute('SELECT count(*) FROM knowledge_attempt_diagnostics').fetchone()[0] == 0
     assert tasks.finish(key, second, result={'new': 1}, now=12)
     assert tasks.claim(key, 10, now=13) == ('cached', {'new': 1})
 
@@ -246,7 +248,7 @@ def test_http_ids_with_real_import(tmp_path, monkeypatch):
 def test_failure_reasons_are_safe_fixed_categories(tmp_path):
     path = tmp_path/'k.db'
     responses = [
-        (ChatResponse({'content': 'secret bad payload'}, 'length', {}, 'm', None), 'incomplete'),
+        (ChatResponse({'content': 'secret bad payload'}, 'length', {}, 'm', None), 'truncated'),
         (ChatResponse({'content': 'secret bad payload'}, 'stop', {}, 'm', None), 'schema'),
         (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'missing'}]})}, 'stop', {}, 'm', None), 'unsupported_quote'),
         (ChatResponse({'content': json.dumps({'claims': [{'conclusion':'x','quote':'Evidence'}]*2})}, 'stop', {}, 'm', None), 'duplicate_claims')]

@@ -54,3 +54,21 @@ def test_http_failure_records_payload_and_raw_response_without_auth_header(tmp_p
     assert raw['request']['messages'][0]['content'] == 'candidate answer'
     assert raw['http_status'] == 400
     assert all('Authorization' not in json.dumps(item) for item in data)
+
+
+def test_metadata_only_http_and_protocol_failures(tmp_path, monkeypatch):
+    monkeypatch.setattr(diagnostics.settings, 'data_dir', tmp_path)
+    for status in (400, 200):
+        mock_http(monkeypatch, lambda _: httpx.Response(status, text='PRIVATE_RESPONSE'))
+        try:
+            llm.complete(LLMConfig('https://example.com/v1', 'PRIVATE_KEY', 'model'),
+                         ChatRequest([{'role': 'user', 'content': 'PRIVATE_INPUT'}], capture_content=False))
+        except llm.LLMError:
+            pass
+    files = list((tmp_path / 'llm-failures').glob('*.json'))
+    assert len(files) == 4
+    for path in files:
+        text = path.read_text()
+        assert 'PRIVATE' not in text
+        payload = json.loads(text)
+        assert payload['request'] is payload['response'] is payload['raw_response'] is None

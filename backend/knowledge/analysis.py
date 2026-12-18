@@ -6,6 +6,7 @@ Matching a quote proves provenance only. Publication requires separate review.
 """
 
 import json
+import time
 from threading import Event, Thread
 from pydantic import BaseModel, ConfigDict, Field
 from backend.llm import transport
@@ -35,7 +36,7 @@ PARAMETERS = {'response_format': {'type': 'json_object'}, 'max_tokens': 4096, 't
 def request(row):
     """Send only the extraction fields. Source locations stay in the local audit record."""
     return transport.ChatRequest([{'role': 'system', 'content': SYSTEM},
-        {'role': 'user', 'content': json.dumps({k: row[k] for k in ('name', 'domain', 'content')}, ensure_ascii=False)}], PARAMETERS.copy())
+        {'role': 'user', 'content': json.dumps({k: row[k] for k in ('name', 'domain', 'content')}, ensure_ascii=False)}], PARAMETERS.copy(), capture_content=False)
 
 
 def work_key(row, config):
@@ -63,7 +64,8 @@ def run(path, config, rows, *, request, work_key, validate, complete=None):
         if status != 'claimed':
             counts[status] += 1
             continue
-        result = usage = model = error = None
+        result = model = error = None
+        diagnostics = None
         stop = Event()
 
         def heartbeat():
@@ -76,11 +78,20 @@ def run(path, config, rows, *, request, work_key, validate, complete=None):
         worker.start()
         try:
             counts['calls'] += 1
-            response = complete(config, request(row))
-            usage, model = response.usage, response.model
-            if response.finish_reason != 'stop' or response.message.get('refusal') or not isinstance(response.content, str) or not response.content.strip():
-                raise ValueError('incomplete')
-            result = validate(response.content, row, key)
+            req = request(row)
+            started = time.monotonic()
+            diagnostics = {'finish_reason': None, 'max_tokens': req.parameters.get('max_tokens')}
+            model = config.model
+            try:
+                response = complete(config, req)
+            finally:
+                diagnostics['elapsed_seconds'] = time.monotonic() - started
+            diagnostics['finish_reason'] = transport.safe_finish_reason(response.finish_reason)
+            content = transport.require_content(response)
+            result = validate(content, row, key)
+        except transport.GenerationError as exc:
+            error = exc.category
+            counts['failed'] += 1
         except (ValueError, transport.LLMError) as exc:
             # Never persist upstream bodies, credentials, or arbitrary exception strings.
             error = exc.category if isinstance(exc, transport.LLMError) else (
@@ -90,7 +101,7 @@ def run(path, config, rows, *, request, work_key, validate, complete=None):
             stop.set()
             worker.join()
         # The lease may have expired during the request, even if the model returned valid claims.
-        if tasks.finish(key, token, result=result, usage=usage, model=model, error=error):
+        if tasks.finish(key, token, result=result, model=model, error=error, diagnostics=diagnostics):
             counts['committed'] += int(error is None)
         else:
             counts['discarded'] += 1
