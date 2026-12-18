@@ -1,0 +1,35 @@
+name: 功能需求
+description: 记录功能目标，跟踪多个 PR 的实施进度和整体验收。
+body:
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景
+      description: 当前使用场景中有什么问题？为什么需要解决？
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 目标与范围
+      description: 功能完成后用户能做什么？必要时说明本次不涉及的内容。
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: 实施拆分与进度
+      description: 每项聚焦一个可独立评审的修改。创建 PR 后补上编号，合并后勾选。
+      placeholder: |
+        - [ ] 查看知识材料列表
+        - [ ] 按处理状态筛选材料
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 列出可验证的功能结果，整体验收通过后关闭此 Issue。
+      placeholder: |
+        - [ ] 选择处理状态后，列表只显示匹配的材料。
+        - [ ] 清除筛选条件后，列表恢复显示全部材料。
+    validations:
+      required: true
