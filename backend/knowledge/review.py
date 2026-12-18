@@ -29,7 +29,7 @@ SYSTEM = ('Independently review every technical claim for correctness, scope, pr
           'context is insufficient. Preserve each supplied claim ID exactly once. Give a substantive '
           'reason for every decision and list meaningful nonempty issue types (empty for accept), never blank entries. JSON schema: '
           + json.dumps(Decisions.model_json_schema(), sort_keys=True))
-PARAMETERS = {'response_format': {'type': 'json_object'}, 'max_tokens': 4096, 'temperature': 0.2}
+PARAMETERS = {'response_format': {'type': 'json_object'}, 'max_tokens': 16384, 'temperature': 0.2}
 
 
 def request(candidate):
